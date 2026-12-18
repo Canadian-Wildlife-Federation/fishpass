@@ -1,10 +1,10 @@
 # Ranked Barriers
 
-**Table:** `<code>_wcrp.ranked_barriers_<species>_<lifecycle>_<code>`
+**Table:** `<output_schema>_wcrp.ranked_barriers_<species>_<lifecycle>_<code>`
 
 One table per (species, lifecycle) pair in the plan's expanded `reporting_values`, produced by `rank_barriers.py` on every model run. Each holds ONLY the barrier id plus the ranking fields generated during ranking -- nothing is copied from the source view, because the barriers, tracking, and ranked tables are joined into [combined_output_table_vw](./combined_output_view.md) for reporting.
 
-The table lives in the persistent `<code>_wcrp` schema (alongside the [tracking table](./tracking_table.md)) but is dropped and rebuilt on every model run -- don't hand-edit it.
+The table lives in the persistent `<output_schema>_wcrp` schema (alongside the [tracking table](./tracking_table.md)) but is dropped and rebuilt on every model run -- don't hand-edit it.
 
 **Row set:** barriers from `<output_schema>.anthropogenic_barriers_<species>` that
 

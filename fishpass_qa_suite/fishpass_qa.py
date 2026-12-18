@@ -158,7 +158,7 @@ def apply_yaml_config(args: argparse.Namespace) -> argparse.Namespace:
 	args.output_schema = args.output_schema or output_schema
 	args.streams_view = args.streams_view or "streams_{species}"
 	args.barriers_view = args.barriers_view or "anthropogenic_barriers_{species}"
-	args.wcrp_schema = args.wcrp_schema or f"{plan_code}_wcrp"
+	args.wcrp_schema = args.wcrp_schema or f"{args.output_schema}_wcrp"
 	args.ranked_table = args.ranked_table or "ranked_barriers_{species}_{lifestage}_{plan_code}"
 	return args
 
@@ -690,7 +690,7 @@ def parse_args() -> argparse.Namespace:
 	p.add_argument(
 		"--barriers-view", help="Override barriers view name template (default anthropogenic_barriers_{species})."
 	)
-	p.add_argument("--wcrp-schema", help="Override derived <plan_code>_wcrp schema.")
+	p.add_argument("--wcrp-schema", help="Override derived <output_schema>_wcrp schema.")
 	p.add_argument(
 		"--ranked-table",
 		help="Override ranked table name template (default ranked_barriers_{species}_{lifestage}_{plan_code}).",

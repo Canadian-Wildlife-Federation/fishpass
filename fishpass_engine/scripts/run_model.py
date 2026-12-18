@@ -9,7 +9,7 @@ Statistics, Create Barrier Views, Rank Barriers, Create Combined View) are imple
 "Outstanding Decisions" section for known gaps/assumptions (supports_species, AOI-boundary
 graph_id handling, and others) that haven't been validated against a real database run yet.
 
-WCRP tracking table: the plan's <code>_wcrp.tracking_table_<code> is created at the start of the
+WCRP tracking table: the plan's <output_schema>_wcrp.tracking_table_<code> is created at the start of the
 run if it doesn't exist yet, and skipped (left untouched) if it does. Either outcome is written to
 the log and, when run in GitHub Actions, to the job summary. This happens before the output schema
 is touched, so a missing database-wide support object fails immediately.
@@ -150,7 +150,7 @@ def main():
 			logger.info("Syncing WCRP enums from config/fishpass.yaml")
 			sync_wcrp_tracking_enums(conn, cursor)
 			logger.info("Setting up WCRP tracking table")
-			tracking_table = f"{plan['code']}_wcrp.tracking_table_{plan['code']}"
+			tracking_table = f"{plan['output_schema']}_wcrp.tracking_table_{plan['code']}"
 			if ensure_tracking_table(conn, cursor, plan):
 				write_job_summary(
 					f"### WCRP tracking table\n:white_check_mark: Created `{tracking_table}` "

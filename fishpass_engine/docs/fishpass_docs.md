@@ -6,7 +6,7 @@ This engine will be implemented in python.
 
 This process will be initiated via a GitHub action. A plan file will control parameters for the run. This plan file will be selected by the user when launching the action. Each run will clear all existing data out of the output schema and generate new output data.
 
-Every model run also produces the WCRP outputs: barrier rankings and the combined output view (see [WCRP Outputs](#wcrp-outputs)). These rely on a per-plan tracking table that holds hand-entered data. The tracking table and the WCRP outputs live in a separate `<code>_wcrp` schema, which is not cleared between runs. The tracking table is created on a plan's first run and never modified by the scripts after that; the rankings and the combined view are rebuilt on every run.
+Every model run also produces the WCRP outputs: barrier rankings and the combined output view (see [WCRP Outputs](#wcrp-outputs)). These rely on a per-plan tracking table that holds hand-entered data. The tracking table and the WCRP outputs live in a separate `<output_schema>_wcrp` schema, which is not cleared between runs. The tracking table is created on a plan's first run and never modified by the scripts after that; the rankings and the combined view are rebuilt on every run.
 
 ### GitHub Limitation
 
@@ -48,7 +48,7 @@ Each model run will generate its own schema for the output. The schema name is d
 
 ### WCRP Outputs
 
-WCRP outputs live in a separate, persistent per-plan schema, `<code>_wcrp` (where `<code>` is the plan's `code`), which a model run **never drops**. The tracking table in it holds hand-entered data and is created once and kept forever; the ranked tables and the combined view are rebuilt on every model run.
+WCRP outputs live in a separate, persistent per-plan schema, `<output_schema>_wcrp` which a model run **never drops**. Because the name follows `output_schema`, changing a plan's `output_schema` starts a new, empty tracking table; to keep the existing data, rename the old schema by hand or create the new schema and copy the table into it before the run. The tracking table in it holds hand-entered data and is created once and kept forever; the ranked tables and the combined view are rebuilt on every model run.
 
 | Dataset | Details |
 | :---- | :---- |
@@ -132,7 +132,7 @@ fails, the previous run's outputs are still in place.
 
 The run first syncs the `support.tt_*` enum types from the `wcrp.tracking_table_enums` section of `config/fishpass.yaml`. A type that doesn't exist is created with the listed values plus a blank (`''`) value last. For a type that exists, any listed value it doesn't have is added just before the blank. Existing values and data are never changed, so if nothing has changed in the YAML, nothing changes in the database. Values removed or renamed in the YAML are not applied (see [tracking_table.md](./outputs/tracking_table.md)).
 
-It then checks for the plan's `<code>_wcrp.tracking_table_<code>`. If the table doesn't exist, it is created (along with the `<code>_wcrp` schema, if needed). If it exists, creation is skipped and the table and its data are left unchanged. Either outcome is reported in the log and the job summary. The run stops here if `support.blank2null()` is missing (see
+It then checks for the plan's `<output_schema>_wcrp.tracking_table_<code>`. If the table doesn't exist, it is created (along with the `<output_schema>_wcrp` schema, if needed). If it exists, creation is skipped and the table and its data are left unchanged. Either outcome is reported in the log and the job summary. The run stops here if `support.blank2null()` is missing (see
 [Database Setup](../README.md#database-setup)).
 
 Finally, it checks the prerequisites of the WCRP phases that run last (Rank Barriers, Create
@@ -329,7 +329,7 @@ computed directly from `streams.species_stats` in one pass over the network (see
 
 ### Rank Barriers
 
-`rank_barriers.py`. For each (species, lifecycle) pair in the plan's expanded `reporting_values`, build `<code>_wcrp.ranked_barriers_<species>_<lifecycle>_<code>` (see
+`rank_barriers.py`. For each (species, lifecycle) pair in the plan's expanded `reporting_values`, build `<output_schema>_wcrp.ranked_barriers_<species>_<lifecycle>_<code>` (see
 [outputs/ranked_barriers.md](./outputs/ranked_barriers.md)):
 
 * First, check every tracking-table `feature_id` against the freshly built `all_barriers.feature_id` (this replaces a foreign key, which couldn't survive the output schema rebuild). Ids with no match are logged as a warning; those rows can't affect ranking until corrected.
@@ -341,7 +341,7 @@ computed directly from `streams.species_stats` in one pass over the network (see
 
 ### Create Combined View
 
-`create_combined_view.py`. Rebuild `<code>_wcrp.combined_output_table_vw` (see
+`create_combined_view.py`. Rebuild `<output_schema>_wcrp.combined_output_table_vw` (see
 [outputs/combined_output_view.md](./outputs/combined_output_view.md)): one row per actionable
 barrier (all `all_barriers` rows except natural feature types), joining CABD attributes (via the `cabd_fdw` foreign tables), per-species passability and habitat lengths (in km), every ranked table, and the tracking table.
 

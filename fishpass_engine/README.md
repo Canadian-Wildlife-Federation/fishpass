@@ -58,7 +58,7 @@ On an existing database, run the upgrade scripts that have not been run on it ye
 **Output schema is fully recomputed each run.** The plan's `output_schema` is dropped and
 recreated from scratch every run -- nothing in it survives between runs.
 
-**The `<code>_wcrp` schema is persistent.** It is never dropped by a model run. Its tracking
+**The `<output_schema>_wcrp` schema is persistent.** It is never dropped by a model run. Its tracking
 table (`tracking_table_<code>`) holds hand-entered data and is never modified by the scripts after
 creation. The `ranked_barriers_*` tables and `combined_output_table_vw` in it ARE replaced on every
 model run, so don't hand-edit them.
@@ -233,8 +233,8 @@ python -m unittest discover -s fishpass_engine/tests -p "test_*.py" -v
 | `graph_component.py` | Per-graph_id DB I/O wiring the engine together |
 | `barrier_tables.py` | `natural_barriers`/`anthropogenic_barriers` views/cached feature-type tables |
 | `postprocess_views.py` | Create Barrier Views (also the single source of the barrier length-field names, `barrier_length_fields`) |
-| `rank_barriers.py` | Rank Barriers (`<code>_wcrp.ranked_barriers_<species>_<lifecycle>_<code>`) |
-| `create_combined_view.py` | Create Combined View (`<code>_wcrp.combined_output_table_vw`) |
+| `rank_barriers.py` | Rank Barriers (`<output_schema>_wcrp.ranked_barriers_<species>_<lifecycle>_<code>`) |
+| `create_combined_view.py` | Create Combined View (`<output_schema>_wcrp.combined_output_table_vw`) |
 | `azure_export.py` | Azure export: the `azure_exports` / `run_metadata` tables, the export itself (also the export-only CLI), and saving the file URLs to `support.azure_export_files` |
 | `create_wcrp_tracking_table.py` | Pre-run WCRP setup: `sync_wcrp_tracking_enums` (syncs the `support.tt_*` enums from `config/fishpass.yaml`) and `ensure_tracking_table` (creates the tracking table if missing) |
 | `db.py` | Shared DB connection/identifier-quoting helpers, `as_role` role switching, catalog checks |

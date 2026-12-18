@@ -124,7 +124,7 @@ runs/unversioned/ns_20261007143000/ns_20261007143000_streams_as.gpkg
 
 To allow what is exported to expand and change without changing the export code, the list of exports lives in a table in the database. The scripts that create each output also write a row to this table describing how to export it. The export script then reads the table and writes each row to Azure: one file for a `csv` row, and one file per selected export format for a `spatial` row.
 
-The output schema is dropped and rebuilt on every model run, so the table starts empty each run and only ever lists what that run produced -- don't hand-edit it. If exports that persist between runs are needed in the future, they could be kept in the persistent `<code>_wcrp` schema and copied into this table at the start of each run.
+The output schema is dropped and rebuilt on every model run, so the table starts empty each run and only ever lists what that run produced -- don't hand-edit it. If exports that persist between runs are needed in the future, they could be kept in the persistent `<output_schema>_wcrp` schema and copied into this table at the start of each run.
 
 | Field Name | Type | Description |
 | :---- | :---- | :---- |
@@ -266,8 +266,8 @@ These are exported by default, and each comes from a row in the export table. Th
 | :---- | :---- | :---- | :---- |
 | [Natural barriers](#natural-barriers) | The `<output_schema>.natural_barriers_<species>` views, which are created as a part of the model processing. Each view holds the natural barriers with the columns specific to that species. See [barriers.md](./outputs/barriers.md). | species | spatial |
 | [Streams](#streams) | The `<output_schema>.streams_<species>` views, which are created as a part of the model processing. Each view holds the stream edges with the columns specific to that species. See [streams.md](./outputs/streams.md). | species | spatial |
-| [Ranked barriers](#ranked-barriers) | `<code>_wcrp.ranked_barriers_<species>_<lifestage>_<code>`. See [ranked_barriers.md](./outputs/ranked_barriers.md). | species/lifestage | csv |
-| [Structures](#structures) | `<code>_wcrp.combined_output_table_vw`. See [combined_output_view.md](./outputs/combined_output_view.md). | run | spatial |
+| [Ranked barriers](#ranked-barriers) | `<output_schema>_wcrp.ranked_barriers_<species>_<lifestage>_<code>`. See [ranked_barriers.md](./outputs/ranked_barriers.md). | species/lifestage | csv |
+| [Structures](#structures) | `<output_schema>_wcrp.combined_output_table_vw`. See [combined_output_view.md](./outputs/combined_output_view.md). | run | spatial |
 | [Connectivity summary](#connectivity-summary) | `<output_schema>.watershed_summary_stats`. See [watershed_summary.md](./outputs/watershed_summary.md). | run | csv |
 
 #### Natural Barriers
@@ -418,7 +418,7 @@ One row is added to the export table for each reporting species/lifestage pair:
 
 Example filename: `runs/versioned/ns_v1.2_20261007143000/ns_v1.2_20261007143000_ranked_barriers_as_spawn.csv`
 
-Example `sql` for plan code `ns`, species `as` and lifestage `spawn`. It reads from `<code>_wcrp.ranked_barriers_<species>_<lifestage>_<code>` (see [ranked_barriers.md](./outputs/ranked_barriers.md)):
+Example `sql` for plan code `ns`, species `as` and lifestage `spawn`. It reads from `<output_schema>_wcrp.ranked_barriers_<species>_<lifestage>_<code>` (see [ranked_barriers.md](./outputs/ranked_barriers.md)):
 
 ```sql
 SELECT
@@ -438,7 +438,7 @@ SELECT
     rank_combined,
     as_spawn_passability,
     as_rear_passability
-FROM ns_wcrp.ranked_barriers_as_spawn_ns
+FROM <output_schema>_wcrp.ranked_barriers_as_spawn_ns
 ```
 
 Notes on the example:
@@ -454,7 +454,7 @@ One row is added to the export table for the run. The single file holds every re
 
 Example filename: `runs/versioned/ns_v1.2_20261007143000/ns_v1.2_20261007143000_structures.gpkg`
 
-Example `sql` for plan code `ns`, with one reporting species, `as`, reporting the `spawn` lifestage. It reads from `<code>_wcrp.combined_output_table_vw` (see [combined_output_view.md](./outputs/combined_output_view.md)). The view has a large number of columns that depend on the plan, so the example is shortened; the real query lists every column of the view, in view order:
+Example `sql` for plan code `ns`, with one reporting species, `as`, reporting the `spawn` lifestage. It reads from `<output_schema>_wcrp.combined_output_table_vw` (see [combined_output_view.md](./outputs/combined_output_view.md)). The view has a large number of columns that depend on the plan, so the example is shortened; the real query lists every column of the view, in view order:
 
 ```sql
 SELECT
@@ -495,7 +495,7 @@ SELECT
 
     -- the one geometry column, used as the geometry in the GeoPackage
     snapped_geometry AS geometry
-FROM ns_wcrp.combined_output_table_vw
+FROM <output_schema>_wcrp.combined_output_table_vw
 ```
 
 Notes on the example:

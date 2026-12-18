@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Create the combined output view for a model plan (run during a model run).
 
-Builds one <code>_wcrp.combined_output_table_vw with a single row per actionable
+Builds one <output_schema>_wcrp.combined_output_table_vw with a single row per actionable
 barrier, stitching together four sources:
 
   * <output_schema>.all_barriers        -- base row set + feature_type/geometry,
                                            and (via anthropogenic_barriers_<sp>)
                                            per-species passability + habitat totals
-  * <code>_wcrp.ranked_barriers_*       -- the per-(species, lifecycle) ranking
+  * <output_schema>_wcrp.ranked_barriers_*       -- the per-(species, lifecycle) ranking
                                            fields produced by rank_barriers.py
-  * <code>_wcrp.tracking_table_<code>   -- hand-entered tracking attributes
+  * <output_schema>_wcrp.tracking_table_<code>   -- hand-entered tracking attributes
   * cabd_fdw dam / stream-crossing views -- descriptive CABD attributes
 
 Everything is driven off the plan: target species and lifecycles come from
@@ -232,7 +232,7 @@ def _ranking_columns(alias, sp, lc, label_threshold):
 def build_view_sql(plan, natural_feature_types):
 	schema = plan["output_schema"]
 	watershed = plan["code"]
-	wcrp_schema = f"{watershed}_wcrp"
+	wcrp_schema = f"{schema}_wcrp"
 
 	schema_id = quote_ident(schema)
 	wcrp_id = quote_ident(wcrp_schema)
@@ -351,13 +351,14 @@ ALTER VIEW {view_id} OWNER TO {quote_ident(roles["owner"])};{grants}
 #  EXECUTION
 # =================================================================================
 def create_combined_view(conn, cursor, plan):
-	"""Create <code>_wcrp.combined_output_table_vw. Called from run_model.py
+	"""Create <output_schema>_wcrp.combined_output_table_vw. Called from run_model.py
 	after run_ranking (it reads the ranked tables). Uses DROP VIEW + CREATE (not
 	CREATE OR REPLACE) so the column set can change between runs (e.g. adding a
 	species)."""
 	sql = build_view_sql(plan, natural_feature_types(plan))
 	owner = get_db_roles()["owner"]
-	view = f"{plan['code']}_wcrp.{VIEW_NAME}"
+	wcrp_schema = f"{plan['output_schema']}_wcrp"
+	view = f"{wcrp_schema}.{VIEW_NAME}"
 
 	# as_role() rolls back + RESETs afterwards (even on error), so a failure
 	# surfaces the real error rather than "current transaction is aborted".
@@ -368,23 +369,23 @@ def create_combined_view(conn, cursor, plan):
 		logger.info("Combined output view %s created.", view)
 
 	# Added as the connecting user (after as_role), who owns the output schema's azure_exports.
-	columns = table_column_types(cursor, f"{plan['code']}_wcrp", VIEW_NAME)
+	columns = table_column_types(cursor, wcrp_schema, VIEW_NAME)
 	azure_export.add_export(
 		cursor,
 		plan["output_schema"],
 		EXPORT_FILE_NAME,
-		structures_export_sql(plan["code"], columns),
+		structures_export_sql(wcrp_schema, columns),
 		"spatial",
 	)
 	conn.commit()
 
 
-def structures_export_sql(watershed, columns):
+def structures_export_sql(wcrp_schema, columns):
 	"""SQL for the structures spatial export: every column of the view, in view order
 	(`columns` from db.table_column_types), with uuid/enum columns cast to text, list columns as
 	|-separated text, and snapped_geometry as the one geometry column."""
 	if not columns:
-		sys.exit(f"{watershed}_wcrp.{VIEW_NAME} has no columns -- was the view created?")
+		sys.exit(f"{wcrp_schema}.{VIEW_NAME} has no columns -- was the view created?")
 	exprs = [azure_export.catalog_column_expr(*col, geometry_column=EXPORT_GEOMETRY_COLUMN) for col in columns]
-	relation = f"{quote_ident(watershed + '_wcrp')}.{quote_ident(VIEW_NAME)}"
+	relation = f"{quote_ident(wcrp_schema)}.{quote_ident(VIEW_NAME)}"
 	return azure_export.select_sql([e for e in exprs if e], relation)
