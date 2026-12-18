@@ -33,9 +33,10 @@ EXPORT_ID = uuid.UUID("7c9e6679-7425-40de-944b-e07fc1f90ae7")
 
 
 class FakeCursor:
-	def __init__(self, fetch=None):
+	def __init__(self, fetch=None, description=None):
 		self.executed = []
 		self.fetch = list(fetch or [])
+		self.description = description
 
 	def execute(self, sql, params=None):
 		self.executed.append((" ".join(sql.split()), params))
@@ -188,9 +189,39 @@ class ControlTableTests(unittest.TestCase):
 	def test_add_export_uses_parameters(self):
 		cursor = FakeCursor()
 		ae.add_export(cursor, "model_test", "streams_as", "SELECT 1", "spatial")
-		sql, params = cursor.executed[0]
+		sql, params = cursor.executed[-1]
 		self.assertIn('INSERT INTO "model_test".azure_exports', sql)
 		self.assertEqual(params, ("streams_as", "SELECT 1", "spatial"))
+
+	def test_add_export_does_not_query_the_export_sql(self):
+		cursor = FakeCursor(description=[("id",), ("geometry",)])
+		ae.add_export(cursor, "model_test", "streams_as", "SELECT 1", "spatial")
+		self.assertEqual(len(cursor.executed), 1)
+		self.assertIn("INSERT INTO", cursor.executed[0][0])
+
+	def test_check_spatial_columns_reads_names_without_fetching_rows(self):
+		cursor = FakeCursor(description=[("stream_id",), ("geometry",)])
+		exports = [("streams_as", "SELECT 1;", "spatial"), ("connectivity_summary", "SELECT 2", "csv")]
+		ae.check_spatial_columns(cursor, "model_test", exports)
+		# Only the spatial export is queried, and a trailing ; is removed.
+		self.assertEqual([sql for sql, _ in cursor.executed], ["SELECT * FROM (SELECT 1) AS export_columns LIMIT 0;"])
+
+	def test_check_spatial_columns_rejects_kml_reserved_columns(self):
+		for reserved in ("id", "name", "description", "ID", "Name"):
+			with self.subTest(column=reserved):
+				cursor = FakeCursor(description=[(reserved,), ("geometry",)])
+				exports = [("streams_as", "SELECT 1", "spatial"), ("structures", "SELECT 2", "spatial")]
+				with self.assertRaises(SystemExit) as raised:
+					ae.check_spatial_columns(cursor, "model_test", exports)
+				# Every spatial export is checked before exiting, so all problems are reported at once.
+				self.assertEqual(len(cursor.executed), 2)
+				self.assertIn(f"streams_as ({reserved}); structures ({reserved})", str(raised.exception))
+				self.assertIn("model_test.azure_exports", str(raised.exception))
+
+	def test_check_spatial_columns_ignores_csv_exports(self):
+		cursor = FakeCursor(description=[("id",), ("name",)])
+		ae.check_spatial_columns(cursor, "model_test", [("ranked_barriers_as_spawn", "SELECT 1", "csv")])
+		self.assertEqual(cursor.executed, [])
 
 	def test_add_export_rejects_bad_name_or_format(self):
 		with self.assertRaises(SystemExit):
@@ -247,7 +278,8 @@ class ExportSqlTests(unittest.TestCase):
 
 	def test_streams(self):
 		sql = pv.streams_export_sql("model_test", "as", {"spawn"})
-		self.assertIn('"id"::text AS "id"', sql)
+		self.assertIn('"id"::text AS "stream_id"', sql)
+		self.assertNotIn('AS "id"', sql)
 		self.assertIn('"stream_name_en"', sql)
 		self.assertIn('"spawn_weighted_connected_length"', sql)
 		self.assertNotIn("rear_weighted_length", sql)
@@ -383,6 +415,21 @@ class RunExportTests(unittest.TestCase):
 		):
 			ae.run_export(conn, "ns", "ns_out", "azure", "unversioned", None)
 
+	def test_reserved_column_stops_export_before_any_file(self):
+		conn = self._conn(exports=self.EXPORTS)
+		conn._cursor.description = [("id",), ("geometry",)]
+		with (
+			mock.patch.object(ae, "check_export_environment"),
+			mock.patch.object(ae, "table_exists", return_value=True),
+			mock.patch.object(ae, "get_container") as get_container,
+			mock.patch.object(ae, "write_geopackage") as write_geopackage,
+			self.assertRaises(SystemExit) as ctx,
+		):
+			ae.run_export(conn, "ns", "ns_out", "azure", "versioned", "v1")
+		self.assertIn("streams_as (id)", str(ctx.exception))
+		get_container.assert_not_called()
+		write_geopackage.assert_not_called()
+
 	def test_uploads_every_file(self):
 		conn = self._conn(exports=self.EXPORTS)
 		container = mock.Mock(container_name="fishpass-ns", url="https://acct/fishpass-ns")
@@ -495,6 +542,35 @@ class RunExportTests(unittest.TestCase):
 				"https://acct/fishpass-ns/runs/versioned/ns_v1_20261007143000/ns_v1_20261007143000_" + params[6],
 			)
 		self.assertEqual(len({params[8] for _sql, params in inserts}), 1)
+
+	def test_failed_export_keeps_uploaded_file_rows(self):
+		"""A file's URL is saved and committed as soon as it is uploaded, so the files uploaded
+		before a failure are still listed."""
+		conn = self._conn(exports=self.EXPORTS)
+		container = mock.Mock(container_name="fishpass-ns", url="https://acct/fishpass-ns")
+		commits_at_failure = []
+
+		def fail_kmz(sql, path, name):
+			commits_at_failure.append(conn.commits)
+			raise RuntimeError("ogr2ogr failed for streams_as: boom")
+
+		with (
+			mock.patch.object(ae, "check_export_environment"),
+			mock.patch.object(ae, "table_exists", return_value=True),
+			mock.patch.object(ae, "get_blob_service_client"),
+			mock.patch.object(ae, "get_container", return_value=container),
+			mock.patch.object(ae, "write_geopackage", side_effect=lambda sql, path, name: path.write_text("g")),
+			mock.patch.object(ae, "write_kmz", side_effect=fail_kmz),
+			mock.patch.object(ae, "write_csv", side_effect=lambda conn, sql, path: path.write_text("c")),
+			mock.patch.object(ae, "upload_file"),
+			self.assertRaises(RuntimeError),
+		):
+			ae.run_export(conn, "ns", "ns_out", "azure", "versioned", "v1", export_format="both")
+
+		inserts = [params for sql, params in conn.cursor().executed if "azure_export_files" in sql]
+		self.assertEqual([params[6] for params in inserts], ["streams_as.gpkg"])
+		# One commit after the setup reads, one for the GeoPackage row -- both before the failure.
+		self.assertEqual(commits_at_failure, [2])
 
 	def test_missing_export_files_table(self):
 		conn = self._conn(exports=self.EXPORTS)

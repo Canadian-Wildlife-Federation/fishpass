@@ -12,8 +12,8 @@ Files go to the container `fishpass-<plan code>` under
 `runs/<type>/<code>[_<version>]_<yyyymmddhhmmss>/`, named with the same prefix. Spatial datasets
 are written as GeoPackage, KMZ or both (--export-format); the others as CSV.
 
-An Azure export also saves the URL of every uploaded file to support.azure_export_files, which is
-created by init/database/upgrades/2026-12-18.sql (not by this script).
+An Azure export also saves the URL of every uploaded file to support.azure_export_files, as each
+file is uploaded. The table is created by init/database/upgrades/2026-12-18.sql (not by this script).
 
 Azure sign-in uses DefaultAzureCredential: on GitHub this is the azure/login (OIDC) session; locally
 it is the user's `az login`. No Azure secret is stored. The storage account comes from the
@@ -72,6 +72,10 @@ VERSION_RE = re.compile(r"^[A-Za-z0-9_.]{1,16}$")
 # The azure_exports.format values. A spatial dataset is written in the chosen export format(s).
 FORMATS = ("csv", "spatial")
 
+# Column names a spatial export must not return: GDAL's LIBKML driver writes them as the KML
+# feature id, name and description and leaves them out of the KMZ attribute table.
+KML_RESERVED_COLUMNS = ("id", "name", "description")
+
 # file format -> (file extension, blob content type)
 FILE_FORMATS = {
 	"csv": ("csv", "text/csv"),
@@ -129,6 +133,27 @@ def add_export(cursor, output_schema, file_name, sql, fmt):
 		f"INSERT INTO {quote_ident(output_schema)}.{EXPORTS_TABLE} (file_name, sql, format) VALUES (%s, %s, %s);",
 		(file_name, sql, fmt),
 	)
+
+
+def check_spatial_columns(cursor, output_schema, exports):
+	"""Exit if the SQL of any spatial export returns a column that KML reserves. Run at the start
+	of an export, before any file is written. The column names are read from the database without
+	fetching any rows."""
+	problems = []
+	for file_name, sql, fmt in exports:
+		if fmt != "spatial":
+			continue
+		cursor.execute(f"SELECT * FROM ({_clean_sql(sql)}) AS export_columns LIMIT 0;")
+		reserved = [d[0] for d in cursor.description or [] if d[0].lower() in KML_RESERVED_COLUMNS]
+		if reserved:
+			problems.append(f"{file_name} ({', '.join(reserved)})")
+	if problems:
+		sys.exit(
+			f"Cannot export: spatial export(s) {'; '.join(problems)} return column(s) that cannot be exported. "
+			f"KML reserves {', '.join(KML_RESERVED_COLUMNS)}, so GDAL leaves them out of the KMZ attribute "
+			f"table. Rename them in the sql column of {output_schema}.{EXPORTS_TABLE} (e.g. id AS stream_id) "
+			f"and run the export again."
+		)
 
 
 def write_run_metadata(cursor, output_schema, plan_code, run_started, total_runtime):
@@ -480,30 +505,29 @@ def _schema_hint(output_schema):
 	)
 
 
-def record_export_files(cursor, files, meta, export_type, version, export_id, export_datetime):
-	"""Save the URL of every uploaded file to support.azure_export_files. `files` is a list of
-	(file_name, url). A file exported again to the same URL updates its existing row."""
-	for file_name, url in files:
-		cursor.execute(
-			f"""
-			INSERT INTO {SUPPORT_SCHEMA}.{EXPORT_FILES_TABLE}
-				(url, run_id, export_id, plan_code, export_type, version, file_name, run_datetime, export_datetime)
-			VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-			ON CONFLICT (url) DO UPDATE
-				SET export_id = EXCLUDED.export_id, export_datetime = EXCLUDED.export_datetime;
-			""",
-			(
-				url,
-				meta["run_id"],
-				export_id,
-				meta["plan_code"],
-				export_type,
-				version,
-				file_name,
-				meta["run_datetime"],
-				export_datetime,
-			),
-		)
+def record_export_file(cursor, file_name, url, meta, export_type, version, export_id, export_datetime):
+	"""Save the URL of one uploaded file to support.azure_export_files. A file exported again to
+	the same URL updates its existing row."""
+	cursor.execute(
+		f"""
+		INSERT INTO {SUPPORT_SCHEMA}.{EXPORT_FILES_TABLE}
+			(url, run_id, export_id, plan_code, export_type, version, file_name, run_datetime, export_datetime)
+		VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+		ON CONFLICT (url) DO UPDATE
+			SET export_id = EXCLUDED.export_id, export_datetime = EXCLUDED.export_datetime;
+		""",
+		(
+			url,
+			meta["run_id"],
+			export_id,
+			meta["plan_code"],
+			export_type,
+			version,
+			file_name,
+			meta["run_datetime"],
+			export_datetime,
+		),
+	)
 
 
 def run_export(
@@ -519,8 +543,9 @@ def run_export(
 	"""Write every dataset listed in azure_exports, plus the three metadata files, to Azure
 	(export_location "azure") or to a local directory (export_location "local", local runs only).
 	Spatial datasets are written in the chosen export_format (geopackage, kmz or both). Existing
-	files with the same name are overwritten. An Azure export also saves the file URLs to
-	support.azure_export_files. Returns the blob URLs or local file paths."""
+	files with the same name are overwritten. An Azure export also saves each file's URL to
+	support.azure_export_files as soon as the file is uploaded, so a failed export still lists the
+	files it wrote. Returns the blob URLs or local file paths."""
 	version = validate_export_args(export_type, version)
 	check_export_environment(plan_code, export_location, local_export_directory, export_format)
 
@@ -548,6 +573,7 @@ def run_export(
 				f"Cannot export: {output_schema}.{EXPORTS_TABLE} has an invalid format for "
 				f"{', '.join(invalid)} (expected one of {', '.join(FORMATS)})."
 			)
+		check_spatial_columns(cursor, output_schema, exports)
 	conn.commit()
 
 	folder = run_folder(plan_code, version, meta["run_datetime"])
@@ -555,7 +581,6 @@ def run_export(
 	export_id = uuid.uuid4()
 	spatial_formats = ("geopackage", "kmz") if export_format == "both" else (export_format,)
 	uploaded = []
-	export_files = []  # (file_name, url) of each file uploaded to Azure
 
 	if export_location == "azure":
 		label = "Azure export"
@@ -565,9 +590,13 @@ def run_export(
 		def upload(local_path, file_name, content_type):
 			blob = blob_name(export_type, folder, file_name)
 			upload_file(container, local_path, blob, content_type)
+			url = f"{container.url}/{blob}"
+			# Saved and committed straight away, so the file is listed even if a later file fails.
+			with conn.cursor() as cursor:
+				record_export_file(cursor, file_name, url, meta, export_type, version, export_id, export_datetime)
+			conn.commit()
 			local_path.unlink()
-			uploaded.append(f"{container.url}/{blob}")
-			export_files.append((file_name, uploaded[-1]))
+			uploaded.append(url)
 			logger.info("  uploaded %s", blob)
 
 	else:
@@ -583,12 +612,14 @@ def run_export(
 			logger.info("  wrote %s", target)
 
 	logger.info(
-		"Exporting %d file(s) + metadata for plan %s to %s/runs/%s/%s",
+		"Exporting %d file(s) + metadata for plan %s to %s/runs/%s/%s (run id %s, export id %s)",
 		len(exports),
 		plan_code,
 		destination,
 		export_type,
 		folder,
+		meta["run_id"],
+		export_id,
 	)
 
 	with tempfile.TemporaryDirectory() as tmp:
@@ -620,9 +651,6 @@ def run_export(
 
 	ids = f"Run id `{meta['run_id']}`, export id `{export_id}`."
 	if export_location == "azure":
-		with conn.cursor() as cursor:
-			record_export_files(cursor, export_files, meta, export_type, version, export_id, export_datetime)
-		conn.commit()
 		ids += f" The URLs were saved to `{SUPPORT_SCHEMA}.{EXPORT_FILES_TABLE}`."
 
 	write_job_summary(
