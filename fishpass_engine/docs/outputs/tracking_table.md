@@ -1,10 +1,10 @@
 # WCRP Tracking Table
 
-**Table:** `<code>_wcrp.tracking_table_<code>`
+**Table:** `<output_schema>_wcrp.tracking_table_<code>`
 
 Hand-entered, per-barrier tracking data for a WCRP (e.g. structure list status, assessments, rehabilitation, next steps), edited directly, typically in QGIS. Created automatically at the start of a plan's first model run: before anything else, every run checks for the plan's tracking table and creates it if it doesn't exist. On later runs creation is skipped and the table is left unchanged. Either outcome is reported in the log and the GitHub Actions job summary.
 
-**Persistence:** the table lives in the persistent `<code>_wcrp` schema, NOT the plan's `output_schema`, because the output schema is dropped and rebuilt on every model run. Once created it is never dropped, replaced, or altered by any script. Model runs skip creation when it exists, and running `create_wcrp_tracking_table.py` directly against an existing table stops with an error without making changes.
+**Persistence:** the table lives in the persistent `<output_schema>_wcrp` schema, NOT the plan's `output_schema`, because the output schema is dropped and rebuilt on every model run. Once created it is never dropped, replaced, or altered by any script. Model runs skip creation when it exists, and running `create_wcrp_tracking_table.py` directly against an existing table stops with an error without making changes. The schema name follows the plan's `output_schema`, so changing `output_schema` starts a new, empty tracking table; to keep the existing data, rename the old schema by hand first (`ALTER SCHEMA <old>_wcrp RENAME TO <new>_wcrp;`).
 
 **No foreign key:** `feature_id` matches `<output_schema>.all_barriers.feature_id` in type, but a foreign key into the ephemeral output schema couldn't survive the rebuild. Instead, every model run checks each `feature_id` against the freshly built `all_barriers` and logs any that don't match (see [ranked_barriers.md](./ranked_barriers.md)).
 

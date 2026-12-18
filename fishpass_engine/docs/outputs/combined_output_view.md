@@ -1,8 +1,8 @@
 # Combined Output View
 
-**View:** `<code>_wcrp.combined_output_table_vw`
+**View:** `<output_schema>_wcrp.combined_output_table_vw`
 
-The single WCRP reporting view, with one row per actionable barrier. Rebuilt by `create_combined_view.py` at the end of every model run, using `DROP VIEW` then `CREATE`, so the column set can change between runs (e.g. after adding a species). It lives in the persistent `<code>_wcrp` schema, but anything that depends on it is dropped (`CASCADE`) when it's rebuilt. The view isn't rebuilt outside a model run, so changes such as new CABD attributes or a new label threshold appear after the next model run.
+The single WCRP reporting view, with one row per actionable barrier. Rebuilt by `create_combined_view.py` at the end of every model run, using `DROP VIEW` then `CREATE`, so the column set can change between runs (e.g. after adding a species). It lives in the persistent `<output_schema>_wcrp` schema, but anything that depends on it is dropped (`CASCADE`) when it's rebuilt. The view isn't rebuilt outside a model run, so changes such as new CABD attributes or a new label threshold appear after the next model run.
 
 **Row set:**
 
@@ -19,9 +19,9 @@ Every row of <output_schema>.all_barriers that:
 | `<output_schema>.all_barriers` (base) | -- |
 | `cabd_fdw.dams_view_en` | `cabd_id = all_barriers.feature_id` (NULL for non-dams / non-CABD structures) |
 | `cabd_fdw.stream_crossings_sites_structures_view_en` | `cabd_id = all_barriers.feature_id` (NULL for non-crossings / non-CABD structures) |
-| `<code>_wcrp.tracking_table_<code>` | `feature_id = all_barriers.feature_id` |
+| `<output_schema>_wcrp.tracking_table_<code>` | `feature_id = all_barriers.feature_id` |
 | `<output_schema>.anthropogenic_barriers_<sp>` (per species) | `feature_id = all_barriers.feature_id` |
-| `<code>_wcrp.ranked_barriers_<sp>_<lc>_<code>` (per species/lifecycle) | `feature_id = all_barriers.feature_id` |
+| `<output_schema>_wcrp.ranked_barriers_<sp>_<lc>_<code>` (per species/lifecycle) | `feature_id = all_barriers.feature_id` |
 
 All joins are LEFT JOINs, so a missing match gives NULLs and never drops the barrier.
 

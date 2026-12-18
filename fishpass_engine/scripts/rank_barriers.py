@@ -92,7 +92,7 @@ class RankingConfig:
 		self.min_avg_gain_km = wcrp_setting(plan, "min_avg_gain_km")
 		self.roles = get_db_roles()
 
-		self.wcrp_schema_name = f"{self.watershed}_wcrp"
+		self.wcrp_schema_name = f"{self.schema}_wcrp"
 		self.wcrp_schema = quote_ident(self.wcrp_schema_name)
 
 		self.schema_q = quote_ident(self.schema)
