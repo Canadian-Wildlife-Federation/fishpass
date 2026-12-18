@@ -9,8 +9,10 @@ At the end of a model run, the results can optionally be exported to an Azure Bl
 1. is turned on per run from the FishPass GitHub action;
 2. writes to a container named after the model plan code;
 3. writes every file for a run into its own folder, either versioned or unversioned;
-4. is driven by a table in the database (`<output_schema>.azure_exports`) that lists what to export, so the list of exports can change without changing the export code;
-5. can be [re-run on its own](#re-running-an-export) without re-running the model, because everything it needs is saved in the database.
+4. writes the spatial datasets as GeoPackage, KMZ or both, and the other datasets as CSV;
+5. is driven by a table in the database (`<output_schema>.azure_exports`) that lists what to export, so the list of exports can change without changing the export code;
+6. saves the URL of every uploaded file to a database table (`support.azure_export_files`), so the files are easy to find and share afterwards;
+7. can be [re-run on its own](#re-running-an-export) without re-running the model, because everything it needs is saved in the database.
 
 ## Azure Connection
 
@@ -36,21 +38,22 @@ The existing fishpass run action will be updated to include azure export option 
 
 ### Update: FishPass Run Action
 
-Three inputs are added to the FishPass run action:
+Four inputs are added to the FishPass run action:
 
 | Input | Type | Applies when | Description |
 | :---- | :---- | :---- | :---- |
-| Export to Azure | true/false | always | Export the results to Azure. When false, nothing is exported and the other two inputs are ignored. |
+| Export to Azure | true/false | always | Export the results to Azure. When false, nothing is exported and the other three inputs are ignored. |
 | Type | dropdown: `versioned` / `unversioned` | export is true | Whether the run is a versioned release or an unversioned run. |
+| Format | dropdown: `geopackage` / `kmz` / `both` | export is true | The file format for the spatial datasets (see [Formats](#formats)). Datasets with no geometry are always written as CSV. Defaults to `geopackage`. |
 | Version | free text | type is `versioned` | The version label. Maximum 16 characters; letters, numbers, `_` and `.` only (`a-z`, `A-Z`, `0-9`, `_`, `.`). Required when type is `versioned`. |
 
-GitHub's manual run form cannot show or hide an input based on another input, so all three are always displayed. The run validates the combination before the model starts and stops with an error if the version is missing, too long, or contains other characters.
+GitHub's manual run form cannot show or hide an input based on another input, so all four are always displayed. The run validates the combination before the model starts and stops with an error if the version is missing, too long, or contains other characters.
 
 ### New: Export-Only Action
 
-The export-only action is a new GitHub action that runs only the export. It has the plan code, type and version inputs (validated the same way as in [Update: FishPass Run Action](#update-fishpass-run-action)) and does not run the model.
+The export-only action is a new GitHub action that runs only the export. It has the plan code, type, format and version inputs (validated the same way as in [Update: FishPass Run Action](#update-fishpass-run-action)) and does not run the model.
 
-Existing azure files with the same name from previous runs will be overwritten. File names (see [Azure Blob Names](#azure-blob-names)) include the run date/time not the export date/time. The type and version can be different from the original export. This allows a run to be exported as `unversioned`, reviewed, and then exported again as `versioned` without re-running the model. A different type or version writes to a different folder.
+Existing azure files with the same name from previous runs will be overwritten. File names (see [Azure Blob Names](#azure-blob-names)) include the run date/time not the export date/time. The type, format and version can be different from the original export. This allows a run to be exported as `unversioned`, reviewed, and then exported again as `versioned` without re-running the model. A different type or version writes to a different folder. A different format writes to the same folder, alongside the files already there.
 
 The model plan file, species parameter file and run details in `metadata.yaml` come from the run metadata table, so they are the versions used for the model run even if GitHub has changed since.
 
@@ -108,6 +111,7 @@ Examples for plan code `ns`, run on 2026-10-07 at 14:30:00 UTC:
 
 ```text
 runs/versioned/ns_v1.2_20261007143000/ns_v1.2_20261007143000_streams_as.gpkg
+runs/versioned/ns_v1.2_20261007143000/ns_v1.2_20261007143000_streams_as.kmz
 runs/versioned/ns_v1.2_20261007143000/ns_v1.2_20261007143000_metadata.yaml
 runs/unversioned/ns_20261007143000/ns_20261007143000_streams_as.gpkg
 ```
@@ -118,7 +122,7 @@ runs/unversioned/ns_20261007143000/ns_20261007143000_streams_as.gpkg
 
 **Table:** `<output_schema>.azure_exports`
 
-To allow what is exported to expand and change without changing the export code, the list of exports lives in a table in the database. The scripts that create each output also write a row to this table describing how to export it. The export script then reads the table and writes one file to Azure per row.
+To allow what is exported to expand and change without changing the export code, the list of exports lives in a table in the database. The scripts that create each output also write a row to this table describing how to export it. The export script then reads the table and writes each row to Azure: one file for a `csv` row, and one file per selected export format for a `spatial` row.
 
 The output schema is dropped and rebuilt on every model run, so the table starts empty each run and only ever lists what that run produced -- don't hand-edit it. If exports that persist between runs are needed in the future, they could be kept in the persistent `<code>_wcrp` schema and copied into this table at the start of each run.
 
@@ -126,18 +130,28 @@ The output schema is dropped and rebuilt on every model run, so the table starts
 | :---- | :---- | :---- |
 | id | | Primary key. |
 | file\_name | varchar | Output file name, without the run prefix or extension (the `<filename>` part of the blob name). |
-| sql | text | The SQL query that returns the data to write. For `geopackage` exports the query must return exactly one geometry column, which is used as the geometry in the GeoPackage. The query should only return column data types that are supported in geopackage (no json). |
-| format | varchar | Output format: `csv` or `geopackage`. Determines the file extension (`.csv` / `.gpkg`). |
+| sql | text | The SQL query that returns the data to write. For `spatial` exports the query must return exactly one geometry column, which is used as the geometry in the GeoPackage and KMZ files. The query should only return column data types that are supported in GeoPackage (no json). |
+| format | varchar | `csv` or `spatial`. A `csv` row is written as a `.csv` file. A `spatial` row is written in the format chosen when the export is run: `.gpkg`, `.kmz` or both (see [Formats](#formats)). |
 
 ### Formats
 
-Two formats are supported. Exports that have a geometry are written as `geopackage`; exports with no geometry are written as `csv`.
+Exports with no geometry are listed in the export table as `csv` and are always written as CSV. Exports that have a geometry are listed as `spatial` and are written in the export format chosen when the export is run:
 
-A GeoPackage layer has a single geometry column, so the `sql` for a `geopackage` export must return exactly one geometry column.
+| Export format | Files written for each `spatial` export |
+| :---- | :---- |
+| `geopackage` (default) | GeoPackage (`.gpkg`) |
+| `kmz` | KMZ (`.kmz`) |
+| `both` | GeoPackage and KMZ |
 
-Neither format has a list type, so list (array) columns are written as text with the values separated by `|` (e.g. `12|15|31`), in both the CSV and GeoPackage files. A comma is not used because it is the CSV column separator. The `sql` for an export must convert each list column to this form, e.g. `array_to_string(downstr_group_ids, '|')`.
+A KMZ is a zipped KML file. It opens directly in Google Earth, QGIS and ArcGIS, and can be unzipped to get the plain KML. KML is always in WGS84 longitude/latitude, so the geometry is reprojected to WGS84 (EPSG:4326) when the KMZ is written; the GeoPackage keeps the coordinate system of the data.
 
-GeoPackage has no uuid or enum type. The `sql` for a `geopackage` export must cast these columns to text:
+Both spatial formats are written with GDAL's `ogr2ogr`. KMZ also needs GDAL's LIBKML driver, which is not in every GDAL build; the export checks for it before a model run starts and stops with an error if it is missing.
+
+A GeoPackage layer has a single geometry column, so the `sql` for a `spatial` export must return exactly one geometry column.
+
+None of the formats has a list type, so list (array) columns are written as text with the values separated by `|` (e.g. `12|15|31`), in the CSV, GeoPackage and KMZ files. A comma is not used because it is the CSV column separator. The `sql` for an export must convert each list column to this form, e.g. `array_to_string(downstr_group_ids, '|')`.
+
+GeoPackage has no uuid or enum type. The `sql` for a `spatial` export must cast these columns to text:
 
 | Column type | Example column | Example `sql` |
 | :---- | :---- | :---- |
@@ -154,6 +168,7 @@ The model run saves the details of the run to this table before the export start
 
 | Field Name | Type | Description |
 | :---- | :---- | :---- |
+| run\_id | uuid | Identifier of the model run, set by the database when the row is written. Every file exported from this run carries it, in `metadata.yaml` and in the [export files table](#export-files-table). |
 | run\_datetime | timestamptz | Date/time the model run started. Written out in UTC. Used for the folder and file names and for `metadata.yaml`. |
 | github\_user | varchar | GitHub user that started the model run. |
 | github\_branch | varchar | GitHub branch the model was run from. |
@@ -163,7 +178,29 @@ The model run saves the details of the run to this table before the export start
 | model\_plan\_file | text | The full contents of `config/models/<plan_code>.yaml` used for the run. |
 | species\_parameter\_file | text | The full contents of `config/fish_species_parameters.yaml` used for the run. |
 
-The type, version and export date/time are not stored here. They belong to an export, not to the model run, and can differ each time the export is run.
+The type, version, format, export id and export date/time are not stored here. They belong to an export, not to the model run, and can differ each time the export is run.
+
+### Export Files Table
+
+**Table:** `support.azure_export_files`
+
+Every Azure export saves the URL of each file it uploads to this table, so the files can be found and shared later without going back to the GitHub job summary. It is one table for all plans and, unlike the two tables above, it is not in the output schema, so it is kept when a model is re-run.
+
+| Field Name | Type | Description |
+| :---- | :---- | :---- |
+| url | text | Primary key. The public URL of the file in Azure. |
+| run\_id | uuid | The model run the file came from (`run_metadata.run_id`). Finds every file exported from one model run, across all of its exports. |
+| export\_id | uuid | The export that last wrote the file. A new id is made each time the export runs, so it finds the files written by one export. |
+| plan\_code | varchar | The plan `code`. |
+| export\_type | varchar | `versioned` or `unversioned`. |
+| version | varchar | The version label. NULL when the type is `unversioned`. |
+| file\_name | varchar | The file name with its extension, without the run prefix (e.g. `streams_as.kmz`, `metadata.yaml`). |
+| run\_datetime | timestamptz | Date/time the model run started. |
+| export\_datetime | timestamptz | Date/time the file was last uploaded. |
+
+There is one row per URL. All files of an export are listed, including the three [metadata](#metadata) files. Exporting a run again with the same type and version writes to the same URLs, so the existing rows are updated with the new `export_id` and `export_datetime` instead of new rows being added. If that later export writes fewer files (for example `kmz` after an earlier `both`), the files it did not write keep their earlier `export_id`; `run_id` still finds them all.
+
+[Local file exports](#local-file-exports) do not write to this table.
 
 ## Data Exports
 
@@ -189,11 +226,13 @@ runs/versioned/ns_v1.2_20261007143000/ns_v1.2_20261007143000_metadata.yaml
 
 #### metadata.yaml
 
-A YAML file with one `name: value` entry per field, in the order below. Text values are quoted so that values such as a version of `1.2` or a runtime of `12:34:48` are read as text, not as numbers.
+A YAML file with one `name: value` entry per field, in the order below. It describes the latest export written to its folder: the export format is not recorded, because a run can be exported as GeoPackage and later as KMZ into the same folder. Text values are quoted so that values such as a version of `1.2` or a runtime of `12:34:48` are read as text, not as numbers.
 
 | Field | Source | Description |
 | :---- | :---- | :---- |
 | plan\_code | `run_metadata.plan_code` | The plan `code`. |
+| run\_id | `run_metadata.run_id` | Identifier of the model run. The same for every export of the run. |
+| export\_id | set by the export | Identifier of this export. A new id is made each time the export runs. |
 | export\_type | action input | `versioned` or `unversioned`. |
 | version | action input | The version label. `null` when the type is `unversioned`. |
 | run\_datetime | `run_metadata.run_datetime` | Date/time the model run started, in UTC (`yyyy-mm-ddThh:mm:ssZ`). The same date/time used in the folder and file names. |
@@ -207,6 +246,8 @@ Example:
 
 ```yaml
 plan_code: "ns"
+run_id: "0b0f6e0c-5d1b-4c58-9d0a-3f6f2b1c7a11"
+export_id: "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 export_type: "versioned"
 version: "v1.2"
 run_datetime: "2026-10-07T14:30:00Z"
@@ -219,14 +260,14 @@ commit_sha: "633f011d5c0e4b7a9f2e8d1c3b6a5f4e7d8c9b0a"
 
 ### Model Data
 
-These are exported by default, and each comes from a row in the export table:
+These are exported by default, and each comes from a row in the export table. The example filenames below use `.gpkg`; a `spatial` export is written as `.kmz` instead, or as well, when that export format is chosen:
 
 | Export | Source | One file per | Format |
 | :---- | :---- | :---- | :---- |
-| [Natural barriers](#natural-barriers) | The `<output_schema>.natural_barriers_<species>` views, which are created as a part of the model processing. Each view holds the natural barriers with the columns specific to that species. See [barriers.md](./outputs/barriers.md). | species | geopackage |
-| [Streams](#streams) | The `<output_schema>.streams_<species>` views, which are created as a part of the model processing. Each view holds the stream edges with the columns specific to that species. See [streams.md](./outputs/streams.md). | species | geopackage |
+| [Natural barriers](#natural-barriers) | The `<output_schema>.natural_barriers_<species>` views, which are created as a part of the model processing. Each view holds the natural barriers with the columns specific to that species. See [barriers.md](./outputs/barriers.md). | species | spatial |
+| [Streams](#streams) | The `<output_schema>.streams_<species>` views, which are created as a part of the model processing. Each view holds the stream edges with the columns specific to that species. See [streams.md](./outputs/streams.md). | species | spatial |
 | [Ranked barriers](#ranked-barriers) | `<code>_wcrp.ranked_barriers_<species>_<lifestage>_<code>`. See [ranked_barriers.md](./outputs/ranked_barriers.md). | species/lifestage | csv |
-| [Structures](#structures) | `<code>_wcrp.combined_output_table_vw`. See [combined_output_view.md](./outputs/combined_output_view.md). | run | geopackage |
+| [Structures](#structures) | `<code>_wcrp.combined_output_table_vw`. See [combined_output_view.md](./outputs/combined_output_view.md). | run | spatial |
 | [Connectivity summary](#connectivity-summary) | `<output_schema>.watershed_summary_stats`. See [watershed_summary.md](./outputs/watershed_summary.md). | run | csv |
 
 #### Natural Barriers
@@ -512,6 +553,7 @@ The output schema itself is found from the current plan file. If the plan's `out
 
 **When an export fails.** The export is the last step of the model run, after all the model results are committed. If it fails, the run is marked as failed so that it is noticed, but the model results are kept. Once the cause is fixed, the export can be re-run without re-running the model, using the export-only action (see [New: Export-Only Action](#new-export-only-action)).
 
+
 **!! Results can change after the run  !!**
 Some exports read from data that can be edited after the model run. The structures view reads the [tracking table](./outputs/tracking_table.md), which is edited by hand, so an export run later can include edits made since the model ran. The export date/time in `metadata.yaml` shows when this may apply.
 
@@ -521,13 +563,19 @@ It is possible to run the export script locally, and write the results to the lo
 
 This is useful for testing the exports or reviewing the results without uploading them. It writes the same files as the Azure export, from the same [export table](#export-table) and [run metadata table](#model-run-metadata-table), with the same formats and file names.
 
-- **GDAL is required** (`ogr2ogr`) is required on the path to write the GeoPackages.
+- **GDAL is required** (`ogr2ogr`) is required on the path to write the GeoPackage and KMZ files. The KMZ files are reprojected to WGS84, which needs GDAL's PROJ data: on Windows, run the export from the OSGeo4W Shell (installed with QGIS), where this is already set up.
 - Local export is for local runs only. It is refused when running in GitHub Actions, so the GitHub actions always export to Azure.
 - Only one of the Azure and local exports can be used per run.
 - No Azure sign-in or `AZURE_STORAGE_ACCOUNT_URL` is needed.
-- The export type and version inputs work the same way as for the Azure export.
+- The export type, format and version inputs work the same way as for the Azure export.
+- The file URLs are not saved to `support.azure_export_files`, and that table is not needed.
 
 Details on running local exports are found in [README.md](../README.md).
+
+
+## FishPass Run Upgrades
+
+**Runs made before the 2026-12-18 upgrade.** A model run made before `run_id` and the `spatial` format were added cannot be exported as it is: its `run_metadata` table has no `run_id` column, so the export stops with a `column "run_id" does not exist` database error. Either re-run the model, or run the optional statements at the end of [init/database/upgrades/2026-12-18.sql](../../init/database/upgrades/2026-12-18.sql) against the plan's output schema to upgrade the existing run.
 
 ## Open Questions
 

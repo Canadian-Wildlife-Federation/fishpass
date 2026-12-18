@@ -7,7 +7,7 @@ on:
         description: "Plan code (loads config/models/<plan_code>.yaml)"
         required: true
       export_to_azure:
-        description: "Export the results to Azure (when off, the next two inputs are ignored)"
+        description: "Export the results to Azure (when off, the next three inputs are ignored)"
         type: boolean
         default: false
       export_type:
@@ -17,6 +17,14 @@ on:
           - unversioned
           - versioned
         default: unversioned
+      export_format:
+        description: "Export format for the spatial datasets (other datasets are always CSV)"
+        type: choice
+        options:
+          - geopackage
+          - kmz
+          - both
+        default: geopackage
       version:
         description: "Version label (required when versioned; max 16 characters: a-z A-Z 0-9 _ .)"
         required: false
@@ -48,6 +56,7 @@ jobs:
       # Inputs are passed as environment variables, never pasted into the shell commands.
       PLAN_CODE: ${{ inputs.plan_code }}
       EXPORT_TYPE: ${{ inputs.export_type }}
+      EXPORT_FORMAT: ${{ inputs.export_format }}
       VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +75,7 @@ jobs:
       # Fails before the model starts if the version is missing/invalid or a tool is missing.
       - name: Check export settings
         if: inputs.export_to_azure
-        run: python fishpass_engine/scripts/azure_export.py "$PLAN_CODE" --export-to-azure --export-type "$EXPORT_TYPE" --export-version "$VERSION" --check-only
+        run: python fishpass_engine/scripts/azure_export.py "$PLAN_CODE" --export-to-azure --export-type "$EXPORT_TYPE" --export-format "$EXPORT_FORMAT" --export-version "$VERSION" --check-only
 
       - name: Run model
         run: python fishpass_engine/scripts/run_model.py "$PLAN_CODE"
@@ -84,4 +93,4 @@ jobs:
 
       - name: Export to Azure
         if: inputs.export_to_azure
-        run: python fishpass_engine/scripts/azure_export.py "$PLAN_CODE" --export-to-azure --export-type "$EXPORT_TYPE" --export-version "$VERSION"
+        run: python fishpass_engine/scripts/azure_export.py "$PLAN_CODE" --export-to-azure --export-type "$EXPORT_TYPE" --export-format "$EXPORT_FORMAT" --export-version "$VERSION"

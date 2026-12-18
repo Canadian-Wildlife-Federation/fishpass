@@ -16,6 +16,14 @@ on:
           - unversioned
           - versioned
         default: unversioned
+      export_format:
+        description: "Export format for the spatial datasets (other datasets are always CSV)"
+        type: choice
+        options:
+          - geopackage
+          - kmz
+          - both
+        default: geopackage
       version:
         description: "Version label (required when versioned; max 16 characters: a-z A-Z 0-9 _ .)"
         required: false
@@ -47,6 +55,7 @@ jobs:
       # Inputs are passed as environment variables, never pasted into the shell commands.
       PLAN_CODE: ${{ inputs.plan_code }}
       EXPORT_TYPE: ${{ inputs.export_type }}
+      EXPORT_FORMAT: ${{ inputs.export_format }}
       VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +70,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y gdal-bin
 
       - name: Check export settings
-        run: python fishpass_engine/scripts/azure_export.py "$PLAN_CODE" --export-to-azure --export-type "$EXPORT_TYPE" --export-version "$VERSION" --check-only
+        run: python fishpass_engine/scripts/azure_export.py "$PLAN_CODE" --export-to-azure --export-type "$EXPORT_TYPE" --export-format "$EXPORT_FORMAT" --export-version "$VERSION" --check-only
 
       - name: Azure login (OIDC)
         uses: azure/login@v2
@@ -72,4 +81,4 @@ jobs:
           allow-no-subscriptions: true
 
       - name: Export to Azure
-        run: python fishpass_engine/scripts/azure_export.py "$PLAN_CODE" --export-to-azure --export-type "$EXPORT_TYPE" --export-version "$VERSION"
+        run: python fishpass_engine/scripts/azure_export.py "$PLAN_CODE" --export-to-azure --export-type "$EXPORT_TYPE" --export-format "$EXPORT_FORMAT" --export-version "$VERSION"

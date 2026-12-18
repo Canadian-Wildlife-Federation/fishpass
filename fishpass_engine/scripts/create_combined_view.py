@@ -119,7 +119,7 @@ TRACKING_SPECIES_COLUMN_STEMS = [
 ]
 # Output-name overrides for tracking columns: road_name/structure_type collide with a CABD
 # attribute, so both can coexist in the one-row-per-barrier view; the `$` columns are renamed
-# because some GIS tools reject or rename a `$` in a GeoPackage column name (azure_exports.md).
+# because some GIS tools reject or rename a `$` in a GeoPackage column name (model_exports.md).
 TRACKING_ALIAS_OVERRIDES = {
 	"road_name": "tracking_road_name",
 	"structure_type": "tracking_structure_type",
@@ -128,7 +128,7 @@ TRACKING_ALIAS_OVERRIDES = {
 	"actual_project_cost_$": "actual_project_cost_dollars",
 }
 
-# Azure export of the view (azure_exports.md -- Structures).
+# Azure export of the view (model_exports.md -- Structures).
 EXPORT_FILE_NAME = "structures"
 EXPORT_GEOMETRY_COLUMN = "snapped_geometry"
 
@@ -374,13 +374,13 @@ def create_combined_view(conn, cursor, plan):
 		plan["output_schema"],
 		EXPORT_FILE_NAME,
 		structures_export_sql(plan["code"], columns),
-		"geopackage",
+		"spatial",
 	)
 	conn.commit()
 
 
 def structures_export_sql(watershed, columns):
-	"""SQL for the structures GeoPackage export: every column of the view, in view order
+	"""SQL for the structures spatial export: every column of the view, in view order
 	(`columns` from db.table_column_types), with uuid/enum columns cast to text, list columns as
 	|-separated text, and snapped_geometry as the one geometry column."""
 	if not columns:

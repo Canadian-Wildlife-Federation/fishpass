@@ -8,6 +8,7 @@ import sys
 import tempfile
 import types
 import unittest
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -27,6 +28,8 @@ import postprocess_views as pv  # noqa: E402
 import utils  # noqa: E402
 
 RUN_DT = datetime(2026, 10, 7, 14, 30, 0, tzinfo=timezone.utc)
+RUN_ID = uuid.UUID("0b0f6e0c-5d1b-4c58-9d0a-3f6f2b1c7a11")
+EXPORT_ID = uuid.UUID("7c9e6679-7425-40de-944b-e07fc1f90ae7")
 
 
 class FakeCursor:
@@ -130,6 +133,7 @@ class BlobNameTests(unittest.TestCase):
 class MetadataYamlTests(unittest.TestCase):
 	META = {
 		"plan_code": "ns",
+		"run_id": RUN_ID,
 		"run_datetime": RUN_DT,
 		"total_runtime": timedelta(hours=1, minutes=34, seconds=48),
 		"github_user": "egouge",
@@ -138,10 +142,14 @@ class MetadataYamlTests(unittest.TestCase):
 	}
 
 	def test_matches_doc_example(self):
-		text = ae.metadata_yaml(self.META, "versioned", "v1.2", datetime(2026, 10, 7, 16, 5, 12, tzinfo=timezone.utc))
+		text = ae.metadata_yaml(
+			self.META, "versioned", "v1.2", datetime(2026, 10, 7, 16, 5, 12, tzinfo=timezone.utc), EXPORT_ID
+		)
 		self.assertEqual(
 			text,
 			'plan_code: "ns"\n'
+			'run_id: "0b0f6e0c-5d1b-4c58-9d0a-3f6f2b1c7a11"\n'
+			'export_id: "7c9e6679-7425-40de-944b-e07fc1f90ae7"\n'
 			'export_type: "versioned"\n'
 			'version: "v1.2"\n'
 			'run_datetime: "2026-10-07T14:30:00Z"\n'
@@ -153,13 +161,13 @@ class MetadataYamlTests(unittest.TestCase):
 		)
 
 	def test_unversioned_version_is_null(self):
-		text = ae.metadata_yaml(self.META, "unversioned", None, RUN_DT)
+		text = ae.metadata_yaml(self.META, "unversioned", None, RUN_DT, EXPORT_ID)
 		self.assertIn("version: null\n", text)
 
 	def test_is_valid_yaml_with_text_values(self):
 		import yaml
 
-		data = yaml.safe_load(ae.metadata_yaml(self.META, "versioned", "1.2", RUN_DT))
+		data = yaml.safe_load(ae.metadata_yaml(self.META, "versioned", "1.2", RUN_DT, EXPORT_ID))
 		self.assertEqual(data["version"], "1.2")
 		self.assertEqual(data["total_runtime"], "01:34:48")
 
@@ -173,21 +181,24 @@ class ControlTableTests(unittest.TestCase):
 		ae.create_export_tables(cursor, "model_test")
 		sql = " ".join(s for s, _ in cursor.executed)
 		self.assertIn('CREATE TABLE "model_test".azure_exports', sql)
-		self.assertIn("CHECK (format IN ('csv', 'geopackage'))", sql)
+		self.assertIn("CHECK (format IN ('csv', 'spatial'))", sql)
 		self.assertIn('CREATE TABLE "model_test".run_metadata', sql)
+		self.assertIn("run_id uuid NOT NULL DEFAULT gen_random_uuid()", sql)
 
 	def test_add_export_uses_parameters(self):
 		cursor = FakeCursor()
-		ae.add_export(cursor, "model_test", "streams_as", "SELECT 1", "geopackage")
+		ae.add_export(cursor, "model_test", "streams_as", "SELECT 1", "spatial")
 		sql, params = cursor.executed[0]
 		self.assertIn('INSERT INTO "model_test".azure_exports', sql)
-		self.assertEqual(params, ("streams_as", "SELECT 1", "geopackage"))
+		self.assertEqual(params, ("streams_as", "SELECT 1", "spatial"))
 
 	def test_add_export_rejects_bad_name_or_format(self):
 		with self.assertRaises(SystemExit):
 			ae.add_export(FakeCursor(), "model_test", "bad name", "SELECT 1", "csv")
 		with self.assertRaises(SystemExit):
 			ae.add_export(FakeCursor(), "model_test", "ok", "SELECT 1", "shp")
+		with self.assertRaises(SystemExit):
+			ae.add_export(FakeCursor(), "model_test", "ok", "SELECT 1", "geopackage")
 
 	def test_write_run_metadata_reads_files(self):
 		cursor = FakeCursor()
@@ -322,10 +333,32 @@ class OgrCommandTests(unittest.TestCase):
 		self.assertIn("PG:host='h' port='5432' dbname='d b' user='u'", cmd)
 		self.assertEqual(cmd[cmd.index("-sql") + 1], "SELECT 1")
 		self.assertEqual(cmd[cmd.index("-nln") + 1], "streams_as")
+		self.assertEqual(cmd[cmd.index("-f") + 1], "GPKG")
+		self.assertIn("GEOMETRY_NAME=geometry", cmd)
+		self.assertNotIn("-t_srs", cmd)
+
+	def test_kmz_command(self):
+		env = {
+			"FISHPASS_HOST": "h",
+			"FISHPASS_PORT": "5432",
+			"FISHPASS_DBNAME": "d",
+			"FISHPASS_USER": "u",
+			"FISHPASS_PASSWORD": "secret",
+		}
+		with mock.patch.dict("os.environ", env):
+			cmd = ae.ogr2ogr_command(Path("x.kmz"), "SELECT 1;", "streams_as", "kmz")
+		self.assertNotIn("secret", " ".join(cmd))
+		self.assertEqual(cmd[cmd.index("-f") + 1], "LIBKML")
+		self.assertEqual(cmd[cmd.index("-f") + 2], "x.kmz")
+		self.assertEqual(cmd[cmd.index("-t_srs") + 1], "EPSG:4326")
+		self.assertEqual(cmd[cmd.index("-sql") + 1], "SELECT 1")
+		self.assertEqual(cmd[cmd.index("-nln") + 1], "streams_as")
+		self.assertNotIn("GEOMETRY_NAME=geometry", cmd)
 
 
 class RunExportTests(unittest.TestCase):
-	META_ROW = (RUN_DT, "u", "main", "abc", "ns", timedelta(minutes=5), "plan: 1\n", "species: 1\n")
+	META_ROW = (RUN_DT, "u", "main", "abc", "ns", timedelta(minutes=5), "plan: 1\n", "species: 1\n", RUN_ID)
+	EXPORTS = [("streams_as", "SELECT 1", "spatial"), ("connectivity_summary", "SELECT 2", "csv")]
 
 	def _conn(self, tables_exist=True, meta=None, exports=None):
 		cursor = FakeCursor(fetch=[[meta or self.META_ROW], exports or []])
@@ -342,7 +375,7 @@ class RunExportTests(unittest.TestCase):
 		self.assertIn("current plan file", str(ctx.exception))
 
 	def test_plan_code_mismatch(self):
-		conn = self._conn(meta=(RUN_DT, "u", "main", "abc", "other", None, "", ""))
+		conn = self._conn(meta=(RUN_DT, "u", "main", "abc", "other", None, "", "", RUN_ID))
 		with (
 			mock.patch.object(ae, "check_export_environment"),
 			mock.patch.object(ae, "table_exists", return_value=True),
@@ -351,9 +384,7 @@ class RunExportTests(unittest.TestCase):
 			ae.run_export(conn, "ns", "ns_out", "azure", "unversioned", None)
 
 	def test_uploads_every_file(self):
-		conn = self._conn(
-			exports=[("streams_as", "SELECT 1", "geopackage"), ("connectivity_summary", "SELECT 2", "csv")]
-		)
+		conn = self._conn(exports=self.EXPORTS)
 		container = mock.Mock(container_name="fishpass-ns", url="https://acct/fishpass-ns")
 		uploads = []
 
@@ -386,15 +417,110 @@ class RunExportTests(unittest.TestCase):
 		)
 		self.assertEqual(len(urls), 5)
 
-	def test_local_export_writes_every_file(self):
-		conn = self._conn(
-			exports=[("streams_as", "SELECT 1", "geopackage"), ("connectivity_summary", "SELECT 2", "csv")]
+	def _azure_export(self, export_format):
+		"""Run an Azure export of EXPORTS; returns (conn, urls, uploads, write_geopackage mock)."""
+		conn = self._conn(exports=self.EXPORTS)
+		container = mock.Mock(container_name="fishpass-ns", url="https://acct/fishpass-ns")
+		uploads = []
+		with (
+			mock.patch.object(ae, "check_export_environment"),
+			mock.patch.object(ae, "table_exists", return_value=True),
+			mock.patch.object(ae, "get_blob_service_client"),
+			mock.patch.object(ae, "get_container", return_value=container),
+			mock.patch.object(
+				ae, "write_geopackage", side_effect=lambda sql, path, name: path.write_text("g")
+			) as write_geopackage,
+			mock.patch.object(ae, "write_kmz", side_effect=lambda sql, path, name: path.write_text("k")),
+			mock.patch.object(ae, "write_csv", side_effect=lambda conn, sql, path: path.write_text("c")),
+			mock.patch.object(ae, "upload_file", side_effect=lambda c, path, blob, ct: uploads.append((blob, ct))),
+		):
+			urls = ae.run_export(conn, "ns", "ns_out", "azure", "versioned", "v1", export_format=export_format)
+		return conn, urls, uploads, write_geopackage
+
+	def test_kmz_format(self):
+		_conn, _urls, uploads, write_geopackage = self._azure_export("kmz")
+		prefix = "runs/versioned/ns_v1_20261007143000/ns_v1_20261007143000_"
+		self.assertEqual(
+			uploads[:2],
+			[
+				(prefix + "streams_as.kmz", "application/vnd.google-earth.kmz"),
+				(prefix + "connectivity_summary.csv", "text/csv"),
+			],
 		)
+		self.assertEqual(len(uploads), 5)
+		write_geopackage.assert_not_called()
+
+	def test_both_formats(self):
+		_conn, _urls, uploads, _write_geopackage = self._azure_export("both")
+		prefix = "runs/versioned/ns_v1_20261007143000/ns_v1_20261007143000_"
+		self.assertEqual(
+			uploads[:3],
+			[
+				(prefix + "streams_as.gpkg", "application/geopackage+sqlite3"),
+				(prefix + "streams_as.kmz", "application/vnd.google-earth.kmz"),
+				(prefix + "connectivity_summary.csv", "text/csv"),
+			],
+		)
+		self.assertEqual(len(uploads), 6)
+
+	def test_azure_export_saves_urls(self):
+		conn, urls, _uploads, _write_geopackage = self._azure_export("both")
+		inserts = [(sql, params) for sql, params in conn.cursor().executed if "azure_export_files" in sql]
+		self.assertEqual(len(inserts), 6)
+		for sql, _params in inserts:
+			self.assertIn("INSERT INTO support.azure_export_files", sql)
+			self.assertIn("ON CONFLICT (url) DO UPDATE", sql)
+		self.assertEqual([params[0] for _sql, params in inserts], urls)
+		self.assertEqual(
+			[params[6] for _sql, params in inserts],
+			[
+				"streams_as.gpkg",
+				"streams_as.kmz",
+				"connectivity_summary.csv",
+				"model_plan.yaml",
+				"fish_species_parameters.yaml",
+				"metadata.yaml",
+			],
+		)
+		# url, run_id, export_id, plan_code, export_type, version, file_name, run_datetime, export_datetime
+		export_ids = {params[2] for _sql, params in inserts}
+		self.assertEqual(len(export_ids), 1)
+		self.assertIsInstance(export_ids.pop(), uuid.UUID)
+		for _sql, params in inserts:
+			self.assertEqual(
+				(params[1], params[3], params[4], params[5], params[7]), (RUN_ID, "ns", "versioned", "v1", RUN_DT)
+			)
+			self.assertEqual(
+				params[0],
+				"https://acct/fishpass-ns/runs/versioned/ns_v1_20261007143000/ns_v1_20261007143000_" + params[6],
+			)
+		self.assertEqual(len({params[8] for _sql, params in inserts}), 1)
+
+	def test_missing_export_files_table(self):
+		conn = self._conn(exports=self.EXPORTS)
+		with (
+			mock.patch.object(ae, "check_export_environment"),
+			mock.patch.object(
+				ae, "table_exists", side_effect=lambda cursor, schema, table: table != "azure_export_files"
+			),
+			mock.patch.object(ae, "get_blob_service_client"),
+			mock.patch.object(ae, "get_container") as get_container,
+			mock.patch.object(ae, "upload_file") as upload_file,
+			self.assertRaises(SystemExit) as ctx,
+		):
+			ae.run_export(conn, "ns", "ns_out", "azure", "unversioned", None)
+		self.assertIn("support.azure_export_files does not exist", str(ctx.exception))
+		self.assertIn("The database needs to be upgraded", str(ctx.exception))
+		get_container.assert_not_called()
+		upload_file.assert_not_called()
+
+	def test_local_export_writes_every_file(self):
+		conn = self._conn(exports=self.EXPORTS)
 		with (
 			tempfile.TemporaryDirectory() as out,
 			mock.patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
 			mock.patch.object(ae, "check_ogr2ogr"),
-			mock.patch.object(ae, "table_exists", return_value=True),
+			mock.patch.object(ae, "table_exists", side_effect=lambda cursor, schema, table: schema != "support"),
 			mock.patch.object(ae, "get_container") as get_container,
 			mock.patch.object(ae, "write_geopackage", side_effect=lambda sql, path, name: path.write_text("g")),
 			mock.patch.object(ae, "write_csv", side_effect=lambda conn, sql, path: path.write_text("c")),
@@ -404,6 +530,7 @@ class RunExportTests(unittest.TestCase):
 			written = sorted(p.name for p in folder.iterdir())
 
 		get_container.assert_not_called()
+		self.assertFalse(any("azure_export_files" in sql for sql, _params in conn.cursor().executed))
 		prefix = "ns_v1_20261007143000_"
 		self.assertEqual(
 			written,
@@ -455,6 +582,45 @@ class ExportLocationTests(unittest.TestCase):
 			target = Path(tmp) / "a" / "b"
 			ae.check_export_environment("ns", "local", str(target))
 			self.assertTrue(target.is_dir())
+
+	def test_kmz_needs_libkml_driver(self):
+		formats = "  GPKG -raster,vector- (rw+vs): GeoPackage\n  KML -vector- (rw+v): Keyhole Markup Language (KML)\n"
+		for export_format in ("kmz", "both"):
+			with (
+				self.subTest(export_format=export_format),
+				tempfile.TemporaryDirectory() as tmp,
+				mock.patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
+				mock.patch.object(ae, "check_ogr2ogr"),
+				mock.patch.object(ae.subprocess, "run", return_value=mock.Mock(stdout=formats)),
+				self.assertRaises(SystemExit) as ctx,
+			):
+				ae.check_export_environment("ns", "local", tmp, export_format)
+			self.assertIn("LIBKML", str(ctx.exception))
+
+	def test_kmz_with_libkml_driver(self):
+		formats = "  LIBKML -vector- (rw+uv): Keyhole Markup Language (LIBKML) (*.kml, *.kmz)\n"
+		with (
+			tempfile.TemporaryDirectory() as tmp,
+			mock.patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
+			mock.patch.object(ae, "check_ogr2ogr"),
+			mock.patch.object(ae.subprocess, "run", return_value=mock.Mock(stdout=formats)) as run,
+		):
+			ae.check_export_environment("ns", "local", tmp, "kmz")
+			run.assert_called_once()
+
+	def test_geopackage_skips_libkml_check(self):
+		with (
+			tempfile.TemporaryDirectory() as tmp,
+			mock.patch.dict("os.environ", {"GITHUB_ACTIONS": ""}),
+			mock.patch.object(ae, "check_ogr2ogr"),
+			mock.patch.object(ae.subprocess, "run") as run,
+		):
+			ae.check_export_environment("ns", "local", tmp, "geopackage")
+			run.assert_not_called()
+
+	def test_bad_export_format(self):
+		with mock.patch.object(ae, "check_ogr2ogr"), self.assertRaises(SystemExit):
+			ae.check_export_environment("ns", "local", "somewhere", "kml")
 
 
 if __name__ == "__main__":

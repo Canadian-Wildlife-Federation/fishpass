@@ -3,18 +3,22 @@ param(
     [string]$PlanCode,
 
     # Optional Azure export, e.g.
-    #   .\run.ps1 ns -ExportToAzure -ExportType versioned -ExportVersion v1.2
+    #   .\run.ps1 ns -ExportToAzure -ExportType versioned -ExportVersion v1.2  -ExportFormat both
     # Sign in first with `az login` (see README.md).
     [switch]$ExportToAzure,
 
     # Optional local export (instead of Azure), e.g.
-    #   .\run.ps1 ns -ExportToLocal -LocalExportDirectory C:\temp\exports -ExportType unversioned
+    #   .\run.ps1 ns -ExportToLocal -LocalExportDirectory C:\temp\exports -ExportType unversioned -ExportFormat both
     [switch]$ExportToLocal,
     [string]$LocalExportDirectory,
 
     [ValidateSet("versioned", "unversioned")]
     [string]$ExportType,
-    [string]$ExportVersion
+    [string]$ExportVersion,
+
+    # File format for the spatial datasets (default: geopackage). The others are always CSV.
+    [ValidateSet("geopackage", "kmz", "both")]
+    [string]$ExportFormat
 )
 
 $env:FISHPASS_HOST = "localhost"
@@ -35,6 +39,7 @@ if ($LocalExportDirectory) { $extraArgs += @("--local-export-directory", $LocalE
 if ($ExportToAzure -or $ExportToLocal) {
     if ($ExportType) { $extraArgs += @("--export-type", $ExportType) }
     if ($ExportVersion) { $extraArgs += @("--export-version", $ExportVersion) }
+    if ($ExportFormat) { $extraArgs += @("--export-format", $ExportFormat) }
 }
 
 python "$PSScriptRoot\scripts\run_model.py" $PlanCode @extraArgs
