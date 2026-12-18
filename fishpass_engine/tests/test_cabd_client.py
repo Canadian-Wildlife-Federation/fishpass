@@ -72,9 +72,10 @@ class FetchFeatureTypeTests(unittest.TestCase):
 
 class MapPassabilityTests(unittest.TestCase):
 	def test_known_and_unknown_codes(self):
-		self.assertEqual(cc.map_passability(3), 1)
-		self.assertEqual(cc.map_passability(1), 0)
-		self.assertEqual(cc.map_passability(None), 0)
+		plan = {"default_passability_status_value": {}}
+		self.assertEqual(cc.map_passability(3, "dams", plan), 1)
+		self.assertEqual(cc.map_passability(1, "dams", plan), 0)
+		self.assertEqual(cc.map_passability(None, "dams", plan), 0)
 
 
 if __name__ == "__main__":

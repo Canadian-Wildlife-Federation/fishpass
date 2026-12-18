@@ -34,7 +34,8 @@ Use analysis is not passed as a filter (due to null values), but are filted by t
 | 1 (Barrier) | 0 |
 | 2 (Partial Barrier) | 0 |
 | 3 (Passable) | 1 |
-| 4 (Unknown) | 0 |
+| 4 (Unknown) | The plan's `default_passability_status_value` for the feature type, else 0 |
+| missing | The plan's `default_passability_status_value` for the feature type, else 0 |
 | 6 (NA - Decommissioned / Removed) | 1 |
 | 5 (NA - No Structure) | N/A (not loaded) |
 

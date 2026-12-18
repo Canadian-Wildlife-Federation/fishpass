@@ -90,6 +90,25 @@ class LoadModelPlanTests(unittest.TestCase):
 		self.assertFalse(plan["include_gradient_barriers"])
 		self.assertEqual(plan["impassable_threshold"], 1.0)
 		self.assertIsNone(plan["natural_feature_types_override"])
+		self.assertEqual(plan["default_passability_status_value"], {})
+
+	def test_default_passability_status_value_loaded(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			models_dir = write_plan(tmp, "myplan", extra_yaml="default_passability_status_value:\n  dams: 0.5")
+			plan = mp.load_model_plan("myplan", models_dir=models_dir)
+		self.assertEqual(plan["default_passability_status_value"], {"dams": 0.5})
+
+	def test_invalid_default_passability_status_value_exits(self):
+		for extra in (
+			"default_passability_status_value:\n  waterfalls: 0.5",  # not in structure_types
+			"default_passability_status_value:\n  dams: 1.5",  # outside 0-1
+			"default_passability_status_value:\n  dams: true",  # bool
+			"default_passability_status_value: 0.5",  # not a mapping
+		):
+			with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+				models_dir = write_plan(tmp, "myplan", extra_yaml=extra)
+				with self.assertRaises(SystemExit):
+					mp.load_model_plan("myplan", models_dir=models_dir)
 
 	def test_impassable_threshold_override(self):
 		with tempfile.TemporaryDirectory() as tmp:

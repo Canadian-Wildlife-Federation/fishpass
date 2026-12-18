@@ -80,13 +80,18 @@ def _require_passability_object(status, lifestage, row_id):
 		)
 
 
-def explode_new_structure_passability(passability_status_rear, passability_status_spawn, target_species, row_id=None):
+def explode_new_structure_passability(
+	passability_status_rear, passability_status_spawn, feature_type, plan, row_id=None
+):
 	"""Build a <species>_<lifestage> -> value map from support.new_structures' split
-	passability_status_rear/_spawn columns, for species in target_species only. A species with
-	no entry in the relevant column defaults to impassable (0) -- unlike
+	passability_status_rear/_spawn columns, for species in plan['target_species'] only. A species
+	with no entry in the relevant column gets the same value as a CABD feature with no code: the
+	plan's default_passability_status_value for feature_type, else 0 (impassable) -- unlike
 	explode_structure_update, there is no pre-existing all_barriers row for a brand-new
 	structure to fall back to; this call builds the initial insert."""
-	result = {f"{sp}_{lc}": 0 for sp in target_species for lc in LIFESTAGES}
+	target_species = plan["target_species"]
+	default_value = map_passability(None, feature_type, plan)
+	result = {f"{sp}_{lc}": default_value for sp in target_species for lc in LIFESTAGES}
 	for lifestage, status in ((REAR, passability_status_rear), (SPAWN, passability_status_spawn)):
 		if not status:
 			continue
@@ -119,7 +124,7 @@ def get_aoi_short_names(cursor, output_schema):
 	return [row[0] for row in cursor.fetchall()]
 
 
-def build_cabd_row(feature, target_species, custom_fields=()):
+def build_cabd_row(feature, feature_type, plan, custom_fields=()):
 	"""Return (cabd_id, species_passability_value_json, passability_status_code, *custom_fields, lon,
 	lat) for one CABD GeoJSON feature, per Load Structures step 2's field mapping. custom_fields
 	are the feature type's CUSTOM_FEATURE_TYPE_FIELDS entries, whose values are included in order."""
@@ -128,13 +133,13 @@ def build_cabd_row(feature, target_species, custom_fields=()):
 	cabd_id = props["cabd_id"]
 	passability_status_code = props.get("passability_status_code")
 	lon, lat = feature["geometry"]["coordinates"][:2]
-	value = map_passability(passability_status_code)
-	species_passability_value = {f"{sp}_{lc}": value for sp in target_species for lc in LIFESTAGES}
+	value = map_passability(passability_status_code, feature_type, plan)
+	species_passability_value = {f"{sp}_{lc}": value for sp in plan["target_species"] for lc in LIFESTAGES}
 	custom_values = tuple(props.get(field["name"]) for field in custom_fields)
 	return (cabd_id, json.dumps(species_passability_value), passability_status_code, *custom_values, lon, lat)
 
 
-def populate_cabd_table(cursor, output_schema, feature_type, short_names, target_species, srid):
+def populate_cabd_table(cursor, feature_type, short_names, plan, srid):
 	"""Fetch one feature_type from CABD and insert it into <output_schema>.cabd_<feature_type>,
 	one feature at a time -- no full features list or rows list is ever held. Returns the number
 	of features fetched."""
@@ -142,7 +147,7 @@ def populate_cabd_table(cursor, output_schema, feature_type, short_names, target
 	if not short_names:
 		return 0
 
-	schema_ident = quote_ident(output_schema)
+	schema_ident = quote_ident(plan["output_schema"])
 	table_ident = quote_ident(f"cabd_{feature_type}")
 
 	custom_fields = CUSTOM_FEATURE_TYPE_FIELDS.get(feature_type, [])
@@ -157,7 +162,7 @@ def populate_cabd_table(cursor, output_schema, feature_type, short_names, target
 		nonlocal count
 		for feature in fetch_feature_type(feature_type, short_names):
 			count += 1
-			yield build_cabd_row(feature, target_species, custom_fields)
+			yield build_cabd_row(feature, feature_type, plan, custom_fields)
 
 	cursor.executemany(
 		f"""
@@ -193,7 +198,7 @@ def populate_all_barriers_from_cabd(cursor, output_schema, cabd_feature_types):
 	return cursor.rowcount
 
 
-def populate_from_cabd(cursor, conn, output_schema, plan, srid):
+def populate_from_cabd(cursor, conn, plan, srid):
 	"""Load Structures step 2. Returns the number of rows inserted into all_barriers.
 
 	For each feature_type: creates <output_schema>.cabd_<feature_type>, fetches that type from
@@ -206,18 +211,19 @@ def populate_from_cabd(cursor, conn, output_schema, plan, srid):
 	if not cabd_feature_types:
 		return 0
 
+	output_schema = plan["output_schema"]
 	short_names = get_aoi_short_names(cursor, output_schema)
 
 	for feature_type in cabd_feature_types:
 		create_cabd_table(cursor, output_schema, feature_type, srid)
-		count = populate_cabd_table(cursor, output_schema, feature_type, short_names, plan["target_species"], srid)
+		count = populate_cabd_table(cursor, feature_type, short_names, plan, srid)
 		conn.commit()
 		logger.info("  CABD %s: %d feature(s)", feature_type, count)
 
 	return populate_all_barriers_from_cabd(cursor, output_schema, cabd_feature_types)
 
 
-def load_new_structures(cursor, output_schema, plan, srid):
+def load_new_structures(cursor, plan, srid):
 	"""Load Structures step 3. Returns the number of rows inserted."""
 
 	table_ident = quote_qualified_ident(plan["structure_new_table"])
@@ -237,11 +243,11 @@ def load_new_structures(cursor, output_schema, plan, srid):
 	insert_rows = []
 	for new_structure_id, feature_type, passability_status_rear, passability_status_spawn, point_wkb in rows:
 		species_map = explode_new_structure_passability(
-			passability_status_rear, passability_status_spawn, plan["target_species"], row_id=new_structure_id
+			passability_status_rear, passability_status_spawn, feature_type, plan, row_id=new_structure_id
 		)
 		insert_rows.append((new_structure_id, feature_type, json.dumps(species_map), bytes(point_wkb)))
 
-	schema_ident = quote_ident(output_schema)
+	schema_ident = quote_ident(plan["output_schema"])
 
 	cursor.executemany(
 		f"""
@@ -255,7 +261,7 @@ def load_new_structures(cursor, output_schema, plan, srid):
 	return len(insert_rows)
 
 
-def apply_structure_updates(cursor, output_schema, plan):
+def apply_structure_updates(cursor, plan):
 	"""Load Structures step 4. Returns the number of features updated.
 
 	Updates are fetched pre-ordered (authoritative asc update_date, then local_override asc
@@ -291,7 +297,7 @@ def apply_structure_updates(cursor, output_schema, plan):
 		)
 		updates_by_feature.setdefault(feature_id, {}).update(exploded)
 
-	schema_ident = quote_ident(output_schema)
+	schema_ident = quote_ident(plan["output_schema"])
 	updated = 0
 	for feature_id, update_map in updates_by_feature.items():
 		cursor.execute(
@@ -306,7 +312,7 @@ def apply_structure_updates(cursor, output_schema, plan):
 	return updated
 
 
-def add_gradient_barriers(cursor, output_schema, plan, srid):
+def add_gradient_barriers(cursor, plan, srid):
 	"""Load Structures step 6. Only call this when plan['include_gradient_barriers'] is True.
 	Returns the number of rows inserted."""
 
@@ -318,6 +324,7 @@ def add_gradient_barriers(cursor, output_schema, plan, srid):
 		logger.info("  %s does not exist -- skipping.", source_table)
 		return 0
 
+	output_schema = plan["output_schema"]
 	short_names = get_aoi_short_names(cursor, output_schema)
 	if not short_names:
 		return 0
@@ -372,17 +379,17 @@ def load_structures(conn, cursor, plan, srid):
 
 	create_structures_table(cursor, output_schema, srid)
 
-	cabd_count = populate_from_cabd(cursor, conn, output_schema, plan, srid)
+	cabd_count = populate_from_cabd(cursor, conn, plan, srid)
 	logger.info("Loaded %d structure(s) from CABD.", cabd_count)
 
-	new_count = load_new_structures(cursor, output_schema, plan, srid)
+	new_count = load_new_structures(cursor, plan, srid)
 	logger.info("Loaded %d new structure(s).", new_count)
 
-	updated_count = apply_structure_updates(cursor, output_schema, plan)
+	updated_count = apply_structure_updates(cursor, plan)
 	logger.info("Applied structure updates to %d structure(s).", updated_count)
 
 	if plan["include_gradient_barriers"]:
-		gb_count = add_gradient_barriers(cursor, output_schema, plan, srid)
+		gb_count = add_gradient_barriers(cursor, plan, srid)
 		logger.info("Added %d gradient barrier(s).", gb_count)
 
 	classify_structures(cursor, output_schema, natural_feature_types(plan))
