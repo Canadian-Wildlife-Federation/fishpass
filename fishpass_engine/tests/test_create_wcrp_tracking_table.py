@@ -17,8 +17,8 @@ try:
 except ImportError:
 	sys.modules["yaml"] = types.ModuleType("yaml")
 
-import model_plan as mp  # noqa: E402
 import create_wcrp_tracking_table as ctt  # noqa: E402
+import model_plan as mp  # noqa: E402
 
 
 class FakeCursor:
@@ -312,7 +312,11 @@ class ColumnsCursor:
 
 
 class CheckTrackingTableColumnsTests(unittest.TestCase):
-	PLAN = {"code": "ns", "output_schema": "model_ns", "reporting_species_lifecycles": [("chn", "spawn"), ("chn", "rear")]}
+	PLAN = {
+		"code": "ns",
+		"output_schema": "model_ns",
+		"reporting_species_lifecycles": [("chn", "spawn"), ("chn", "rear")],
+	}
 
 	def _columns(self, species):
 		return [name for name, _type in ctt._build_columns(species)]

@@ -17,10 +17,10 @@ try:
 except ImportError:
 	sys.modules["yaml"] = types.ModuleType("yaml")
 
+import db  # noqa: E402
 import model_plan as mp  # noqa: E402
 import postprocess_views as pv  # noqa: E402
 import rank_barriers as rb  # noqa: E402
-import db  # noqa: E402
 import utils  # noqa: E402
 
 
@@ -259,7 +259,9 @@ class SQLBuildersTests(unittest.TestCase):
 
 	def test_downstream_group_lookup_uses_feature_id_arrays(self):
 		sql = rb.sql_downstream_group_ids(self.config)
-		self.assertIn('JOIN "model_ns_wcrp"."ranked_barriers_chn_rear_ns_work" rb ON rb.feature_id = db_.downstr_id', sql)
+		self.assertIn(
+			'JOIN "model_ns_wcrp"."ranked_barriers_chn_rear_ns_work" rb ON rb.feature_id = db_.downstr_id', sql
+		)
 		self.assertNotIn("rb.id = db_.downstr_id", sql)
 
 	def test_assign_mainstem_uses_topological_nexus_lookup(self):
