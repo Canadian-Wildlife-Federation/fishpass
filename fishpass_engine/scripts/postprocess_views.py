@@ -380,7 +380,9 @@ def natural_barriers_export_sql(output_schema, species, lifecycles):
 
 def streams_export_sql(output_schema, species, lifecycles):
 	"""SQL for the streams_<species> spatial export."""
-	columns = [azure_export.as_text("id")]
+	# Exported as stream_id: GDAL's LIBKML driver leaves a column named `id` out of the KMZ
+	# attribute table (see Formats in docs/model_exports.md).
+	columns = [azure_export.as_text("id", "stream_id")]
 	columns += [azure_export.column(f) for f in EXPORT_STREAM_FIELDS + EXPORT_STREAM_HABITAT_FIELDS]
 	columns += [azure_export.column(f) for f in EXPORT_STREAM_COUNT_FIELDS]
 	columns += [azure_export.pipe_list(f) for f in EXPORT_STREAM_ID_FIELDS]

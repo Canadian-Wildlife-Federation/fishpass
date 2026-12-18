@@ -105,7 +105,7 @@ This action takes the plan_code, export_type, export_format, and version paramet
 
 The output schema comes from the current plan file. The export-only action finds the output schema from the plan file on the branch it runs from. If the plan's output_schema has changed since the model ran, the export won't find the run and will stop with an error.
 
-Every Azure export saves the URL of each uploaded file to the `support.azure_export_files` table, along with the plan, the export type and version, the model run and export date/times, and a `run_id` and `export_id`. The table is created by the [upgrade script](#upgrade-scripts); the export stops with an error if it is missing.
+Every Azure export saves the URL of each file to the `support.azure_export_files` table as soon as the file is uploaded, along with the plan, the export type and version, the model run and export date/times, and a `run_id` and `export_id`. The table is created by the [upgrade script](#upgrade-scripts); the export stops with an error if it is missing.
 
 For further details see [Model Exports](docs/model_exports.md).
 

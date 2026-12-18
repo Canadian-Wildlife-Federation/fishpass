@@ -11,7 +11,7 @@ At the end of a model run, the results can optionally be exported to an Azure Bl
 3. writes every file for a run into its own folder, either versioned or unversioned;
 4. writes the spatial datasets as GeoPackage, KMZ or both, and the other datasets as CSV;
 5. is driven by a table in the database (`<output_schema>.azure_exports`) that lists what to export, so the list of exports can change without changing the export code;
-6. saves the URL of every uploaded file to a database table (`support.azure_export_files`), so the files are easy to find and share afterwards;
+6. saves the URL of every uploaded file to a database table (`support.azure_export_files`) as each file is uploaded, so the files are easy to find and share afterwards;
 7. can be [re-run on its own](#re-running-an-export) without re-running the model, because everything it needs is saved in the database.
 
 ## Azure Connection
@@ -130,7 +130,7 @@ The output schema is dropped and rebuilt on every model run, so the table starts
 | :---- | :---- | :---- |
 | id | | Primary key. |
 | file\_name | varchar | Output file name, without the run prefix or extension (the `<filename>` part of the blob name). |
-| sql | text | The SQL query that returns the data to write. For `spatial` exports the query must return exactly one geometry column, which is used as the geometry in the GeoPackage and KMZ files. The query should only return column data types that are supported in GeoPackage (no json). |
+| sql | text | The SQL query that returns the data to write. For `spatial` exports the query must return exactly one geometry column, which is used as the geometry in the GeoPackage and KMZ files. The query should only return column data types that are supported in GeoPackage (no json), and must not return a column named `id`, `name` or `description` (see [Formats](#formats)). |
 | format | varchar | `csv` or `spatial`. A `csv` row is written as a `.csv` file. A `spatial` row is written in the format chosen when the export is run: `.gpkg`, `.kmz` or both (see [Formats](#formats)). |
 
 ### Formats
@@ -159,6 +159,16 @@ GeoPackage has no uuid or enum type. The `sql` for a `spatial` export must cast 
 | enum | the tracking table columns such as `priority` and `constructability` | `priority::text AS priority` |
 
 No cast is needed for a `csv` export, where every value is written as text.
+
+The `sql` for a `spatial` export does not return a column named `id`. KML has its own feature identifier, and GDAL's LIBKML driver writes a column named `id` as that KML feature id and leaves it out of the KMZ attribute table. The KMZ would still be valid, but the id would not be shown with the other attributes in Google Earth and other viewers, and the KMZ and GeoPackage files would have different columns. The exports are written so that the id is an ordinary attribute in both formats: the column is renamed in the `sql` after what it identifies, so it has the same name in the GeoPackage and KMZ files:
+
+| Export | Column | Example `sql` |
+| :---- | :---- | :---- |
+| streams | `id` | `id::text AS stream_id` |
+
+Any `spatial` export added later that has an `id` column must rename it in the same way (`<what it identifies>_id`). Columns named `name` and `description` are also left out of the KMZ attribute table (they become the KML feature name and description) and must be renamed if an export ever has them.
+
+This is checked at the start of every export, before any file is written: the export stops with an error if the `sql` of any `spatial` export returns a column named `id`, `name` or `description` (in any letter case). The check applies whichever export format is chosen. It is not made during the model run, so the model results stay in the database; the `sql` in the export table can be corrected and the export run again without re-running the model. The export table is rebuilt on the next model run, so the script that adds the export must be corrected as well.
 
 ### Model Run Metadata Table
 
@@ -200,6 +210,8 @@ Every Azure export saves the URL of each file it uploads to this table, so the f
 
 There is one row per URL. All files of an export are listed, including the three [metadata](#metadata) files. Exporting a run again with the same type and version writes to the same URLs, so the existing rows are updated with the new `export_id` and `export_datetime` instead of new rows being added. If that later export writes fewer files (for example `kmz` after an earlier `both`), the files it did not write keep their earlier `export_id`; `run_id` still finds them all.
 
+Each row is saved as soon as its file is uploaded. If an export fails part way, the files it had already uploaded are still listed; that export has no `metadata.yaml` row, because `metadata.yaml` is uploaded last. If the failed export was a re-export to the same folder, the `metadata.yaml` file and row from the earlier export are still there, with the earlier `export_id` and `export_datetime`, while the files uploaded before the failure have the new ones. Run the export again so that all of the files and `metadata.yaml` match.
+
 [Local file exports](#local-file-exports) do not write to this table.
 
 ## Data Exports
@@ -226,7 +238,7 @@ runs/versioned/ns_v1.2_20261007143000/ns_v1.2_20261007143000_metadata.yaml
 
 #### metadata.yaml
 
-A YAML file with one `name: value` entry per field, in the order below. It describes the latest export written to its folder: the export format is not recorded, because a run can be exported as GeoPackage and later as KMZ into the same folder. Text values are quoted so that values such as a version of `1.2` or a runtime of `12:34:48` are read as text, not as numbers.
+A YAML file with one `name: value` entry per field, in the order below. It describes the latest export written to its folder: the export format is not recorded, because a run can be exported as GeoPackage and later as KMZ into the same folder. The exception is a re-export that failed part way: `metadata.yaml` is uploaded last, so it still describes the earlier export until the export is run again (see [Export Files Table](#export-files-table)). Text values are quoted so that values such as a version of `1.2` or a runtime of `12:34:48` are read as text, not as numbers.
 
 | Field | Source | Description |
 | :---- | :---- | :---- |
@@ -358,7 +370,7 @@ Example `sql` for species `as`, reporting the `spawn` and `rear` lifestages. It 
 
 ```sql
 SELECT
-    id::text AS id,
+    id::text AS stream_id,
     length,
     strahler_order,
     effective_length,
@@ -407,6 +419,7 @@ FROM <output_schema>.streams_as
 
 Notes on the example:
 
+- The view's `id` column is exported as `stream_id`, because a column named `id` is left out of a KMZ file (see [Formats](#formats)).
 - GeoPackage has no uuid or list type, so `id` is cast to text and the barrier id lists are written as text with the values separated by `|`. The lists hold barrier `feature_id` values, which can be looked up in the structures export.
 - The weighted length columns in the view depend on the lifestages reported for the species: the `spawn_` block is only there when `spawn` is reported, and the `rear_` block only when `rear` is reported. There is no `spawnrear_` weighted length block.
 - The view only holds the stream edges that have statistics for the species, so the files for different species can have different edges.
