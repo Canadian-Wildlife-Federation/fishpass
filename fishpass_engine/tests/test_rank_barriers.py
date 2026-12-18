@@ -17,10 +17,10 @@ try:
 except ImportError:
 	sys.modules["yaml"] = types.ModuleType("yaml")
 
+import db  # noqa: E402
 import model_plan as mp  # noqa: E402
 import postprocess_views as pv  # noqa: E402
 import rank_barriers as rb  # noqa: E402
-import db  # noqa: E402
 import utils  # noqa: E402
 
 
@@ -91,8 +91,8 @@ class RankingConfigTests(unittest.TestCase):
 		config = rb.RankingConfig(self.plan, "chn", "rear")
 
 		self.assertEqual(config.schema, "model_ns")
-		self.assertEqual(config.wcrp_schema_name, "ns_wcrp")
-		self.assertEqual(config.wcrp_schema, '"ns_wcrp"')
+		self.assertEqual(config.wcrp_schema_name, "model_ns_wcrp")
+		self.assertEqual(config.wcrp_schema, '"model_ns_wcrp"')
 		self.assertEqual(config.watershed, "ns")
 		self.assertEqual(config.species, "chn")
 		self.assertEqual(config.lifecycle, "rear")
@@ -105,19 +105,19 @@ class RankingConfigTests(unittest.TestCase):
 	def test_ranked_table_name(self):
 		"""RankingConfig builds a quoted ranked output table name (raw name kept too)."""
 		config = rb.RankingConfig(self.plan, "chn", "spawn")
-		self.assertEqual(config.ranked, '"ns_wcrp"."ranked_barriers_chn_spawn_ns"')
+		self.assertEqual(config.ranked, '"model_ns_wcrp"."ranked_barriers_chn_spawn_ns"')
 		self.assertEqual(config.ranked_name, "ranked_barriers_chn_spawn_ns")
 
 	def test_work_table_name(self):
 		"""RankingConfig builds a quoted working table name (raw name kept too)."""
 		config = rb.RankingConfig(self.plan, "sth", "spawnrear")
-		self.assertEqual(config.work, '"ns_wcrp"."ranked_barriers_sth_spawnrear_ns_work"')
+		self.assertEqual(config.work, '"model_ns_wcrp"."ranked_barriers_sth_spawnrear_ns_work"')
 		self.assertEqual(config.work_name, "ranked_barriers_sth_spawnrear_ns_work")
 
 	def test_tracking_table_name(self):
 		"""RankingConfig builds a quoted tracking table name; raw name for lookups."""
 		config = rb.RankingConfig(self.plan, "chn", "rear")
-		self.assertEqual(config.tracking_table, '"ns_wcrp"."tracking_table_ns"')
+		self.assertEqual(config.tracking_table, '"model_ns_wcrp"."tracking_table_ns"')
 		self.assertEqual(config.tracking_table_name, "tracking_table_ns")
 		self.assertEqual(config.col_tracking_status, "structure_list_status_chn")
 
@@ -127,12 +127,12 @@ class RankingConfigTests(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as tmp:
 			plan = mp.load_model_plan("1ns", models_dir=write_plan(tmp, "1ns"))
 		config = rb.RankingConfig(plan, "chn", "rear")
-		self.assertEqual(config.wcrp_schema, '"1ns_wcrp"')
-		self.assertTrue(config.ranked.startswith('"1ns_wcrp".'))
+		self.assertEqual(config.wcrp_schema, '"model_1ns_wcrp"')
+		self.assertTrue(config.ranked.startswith('"model_1ns_wcrp".'))
 		sql = rb.sql_assign_mainstem_and_initial_groups(config)
 		self.assertIn('"ranked_barriers_chn_rear_1ns_work_idx_mainstem"', sql)
 		# every reference to the schema is the quoted form
-		self.assertNotIn("1ns_wcrp.", sql.replace('"1ns_wcrp".', ""))
+		self.assertNotIn("model_1ns_wcrp.", sql.replace('"model_1ns_wcrp".', ""))
 
 	def test_lifecycle_specific_columns(self):
 		"""RankingConfig includes lifecycle-specific column names."""
@@ -213,7 +213,7 @@ class SQLBuildersTests(unittest.TestCase):
 		self.assertIn('JOIN "model_ns"."all_barriers" ab', sql)
 		self.assertIn("ON ab.feature_id = b.feature_id", sql)
 		self.assertIn("ab.id AS id", sql)
-		self.assertIn('LEFT JOIN "ns_wcrp"."tracking_table_ns" tt', sql)
+		self.assertIn('LEFT JOIN "model_ns_wcrp"."tracking_table_ns" tt', sql)
 		self.assertIn("ON tt.feature_id = b.feature_id", sql)
 		self.assertNotIn("ON tt.feature_id = b.id", sql)
 		self.assertIn("'Rehabilitated barrier'", sql)
@@ -259,7 +259,9 @@ class SQLBuildersTests(unittest.TestCase):
 
 	def test_downstream_group_lookup_uses_feature_id_arrays(self):
 		sql = rb.sql_downstream_group_ids(self.config)
-		self.assertIn('JOIN "ns_wcrp"."ranked_barriers_chn_rear_ns_work" rb ON rb.feature_id = db_.downstr_id', sql)
+		self.assertIn(
+			'JOIN "model_ns_wcrp"."ranked_barriers_chn_rear_ns_work" rb ON rb.feature_id = db_.downstr_id', sql
+		)
 		self.assertNotIn("rb.id = db_.downstr_id", sql)
 
 	def test_assign_mainstem_uses_topological_nexus_lookup(self):

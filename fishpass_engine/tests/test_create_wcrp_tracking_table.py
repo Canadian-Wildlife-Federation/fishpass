@@ -17,8 +17,8 @@ try:
 except ImportError:
 	sys.modules["yaml"] = types.ModuleType("yaml")
 
-import model_plan as mp  # noqa: E402
 import create_wcrp_tracking_table as ctt  # noqa: E402
+import model_plan as mp  # noqa: E402
 
 
 class FakeCursor:
@@ -216,22 +216,22 @@ class BuildCreateTableSqlTests(unittest.TestCase):
 
 class WcrpSchemaNameTests(unittest.TestCase):
 	def test_wcrp_schema_suffix(self):
-		"""_wcrp_schema appends _wcrp to plan code."""
+		"""_wcrp_schema appends _wcrp to the plan output_schema."""
 		with tempfile.TemporaryDirectory() as tmp:
 			models_dir = write_plan(tmp, "ns")
 			plan = mp.load_model_plan("ns", models_dir=models_dir)
 
 		schema = ctt._wcrp_schema(plan)
-		self.assertEqual(schema, "ns_wcrp")
+		self.assertEqual(schema, "model_ns_wcrp")
 
 	def test_wcrp_schema_with_alphanumeric_code(self):
-		"""_wcrp_schema works with alphanumeric plan codes."""
+		"""_wcrp_schema follows output_schema for alphanumeric plan codes."""
 		with tempfile.TemporaryDirectory() as tmp:
 			models_dir = write_plan(tmp, "test123")
 			plan = mp.load_model_plan("test123", models_dir=models_dir)
 
 		schema = ctt._wcrp_schema(plan)
-		self.assertEqual(schema, "test123_wcrp")
+		self.assertEqual(schema, "model_test123_wcrp")
 
 
 class SupportObjectTests(unittest.TestCase):
@@ -258,7 +258,7 @@ class SupportObjectTests(unittest.TestCase):
 		"""create_tracking_table stops (pointing at wcrp_support.sql) if the
 		blank2null function is missing, before SET ROLE or any DDL."""
 		cursor = FakeCursor(exists={("support", "blank2null"): False})
-		plan = {"code": "ns", "target_species": ["chn"]}
+		plan = {"code": "ns", "output_schema": "model_ns", "target_species": ["chn"]}
 		with self.assertRaises(SystemExit) as cm:
 			ctt.create_tracking_table(FakeConn(), cursor, plan)
 		self.assertIn("wcrp_support.sql", str(cm.exception.code))
@@ -269,7 +269,7 @@ class SupportObjectTests(unittest.TestCase):
 		"""An existing tracking table aborts; as_role rolls back then resets."""
 		cursor = FakeCursor()  # everything exists, including the table
 		conn = FakeConn()
-		plan = {"code": "ns", "target_species": ["chn"]}
+		plan = {"code": "ns", "output_schema": "model_ns", "target_species": ["chn"]}
 		with self.assertRaises(SystemExit) as cm:
 			ctt.create_tracking_table(conn, cursor, plan)
 		self.assertIn("already exists", str(cm.exception.code))
@@ -279,7 +279,7 @@ class SupportObjectTests(unittest.TestCase):
 
 
 class EnsureTrackingTableTests(unittest.TestCase):
-	PLAN = {"code": "ns", "target_species": ["chn"]}
+	PLAN = {"code": "ns", "output_schema": "model_ns", "target_species": ["chn"]}
 
 	def test_existing_table_is_skipped_untouched(self):
 		cursor = FakeCursor()  # everything exists
@@ -287,7 +287,7 @@ class EnsureTrackingTableTests(unittest.TestCase):
 		self.assertFalse(any("create" in q.lower() for q in cursor.executed))
 
 	def test_missing_table_is_created(self):
-		cursor = FakeCursor(exists={("ns_wcrp", "tracking_table_ns"): False})
+		cursor = FakeCursor(exists={("model_ns_wcrp", "tracking_table_ns"): False})
 		self.assertTrue(ctt.ensure_tracking_table(FakeConn(), cursor, self.PLAN))
 		self.assertTrue(any(q.startswith("CREATE TABLE") for q in cursor.executed))
 
@@ -312,7 +312,11 @@ class ColumnsCursor:
 
 
 class CheckTrackingTableColumnsTests(unittest.TestCase):
-	PLAN = {"code": "ns", "reporting_species_lifecycles": [("chn", "spawn"), ("chn", "rear")]}
+	PLAN = {
+		"code": "ns",
+		"output_schema": "model_ns",
+		"reporting_species_lifecycles": [("chn", "spawn"), ("chn", "rear")],
+	}
 
 	def _columns(self, species):
 		return [name for name, _type in ctt._build_columns(species)]
@@ -320,7 +324,7 @@ class CheckTrackingTableColumnsTests(unittest.TestCase):
 	def test_all_columns_present_passes(self):
 		cursor = ColumnsCursor(self._columns(["chn"]))
 		ctt.check_tracking_table_columns(cursor, self.PLAN)
-		self.assertEqual(cursor.params, ("ns_wcrp", "tracking_table_ns"))
+		self.assertEqual(cursor.params, ("model_ns_wcrp", "tracking_table_ns"))
 
 	def test_species_added_after_creation_exits(self):
 		"""A table created for chn only fails fast once the plan also reports co."""

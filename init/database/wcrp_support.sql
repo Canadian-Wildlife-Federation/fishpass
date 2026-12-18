@@ -12,7 +12,7 @@ CREATE SCHEMA IF NOT EXISTS support;
 -- columns are untouched.
 --
 -- Attached per tracking table by create_wcrp_tracking_table.py:
---   create trigger blank2null_trg before insert or update on <code>_wcrp.tracking_table_<code>
+--   create trigger blank2null_trg before insert or update on <output_schema>_wcrp.tracking_table_<code>
 --   for each row execute function support.blank2null();
 
 CREATE OR REPLACE FUNCTION support.blank2null()

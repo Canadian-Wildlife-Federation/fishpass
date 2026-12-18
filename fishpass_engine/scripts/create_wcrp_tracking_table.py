@@ -12,10 +12,10 @@ kept for local/manual setup. It is stricter: it refuses, with an error, if the
 table already exists.
 
 IMPORTANT -- schema choice: the tracking table lives in its own persistent
-<code>_wcrp schema, NOT in the model's output_schema. run_model.py rebuilds the
+<output_schema>_wcrp schema, NOT in the model's output_schema. run_model.py rebuilds the
 output_schema from scratch on every run (init_output_schema does DROP SCHEMA
 ... CASCADE), which would wipe hand-entered tracking data and cascade-drop any
-constraints. The <code>_wcrp schema is never touched by a model run, so the
+constraints. The <output_schema>_wcrp schema is never touched by a model run, so the
 data survives. feature_id is a plain uuid (matching all_barriers.feature_id in
 type) but carries NO foreign key -- a cross-schema FK into the ephemeral
 output_schema couldn't survive the rebuild. rank_barriers.py validates every
@@ -32,7 +32,7 @@ Guarantees:
   * An existing tracking table is never dropped, replaced, or altered.
     ensure_tracking_table() skips creation when it exists; create_tracking_table()
     (the standalone path) aborts BEFORE any DDL runs. The CREATE TABLE itself has
-    no IF NOT EXISTS, so it can't silently skip. (The containing <code>_wcrp
+    no IF NOT EXISTS, so it can't silently skip. (The containing <output_schema>_wcrp
     schema is created idempotently -- create schema if not exists.)
   * The per-table blank2null trigger IS idempotent (drop-if-exists then create).
 
@@ -152,11 +152,11 @@ def _tracking_table_name(plan):
 
 
 def _wcrp_schema(plan):
-	"""The persistent per-WCRP schema, e.g. 'ns' -> 'ns_wcrp'. plan['code'] is
-	already validated by utils.SAFE_NAME_RE, and the _wcrp suffix keeps it
-	within the safe identifier charset. RAW name -- quote_ident() it before
-	interpolating into SQL (a code may start with a digit)."""
-	return f"{plan['code']}_wcrp"
+	"""The persistent per-WCRP schema: the plan's output_schema plus _wcrp, e.g.
+	'ns_test' -> 'ns_test_wcrp'. plan['output_schema'] is already validated by
+	utils.IDENTIFIER_RE, and the _wcrp suffix keeps it within the safe identifier
+	charset. RAW name -- quote_ident() it before interpolating into SQL."""
+	return f"{plan['output_schema']}_wcrp"
 
 
 def _validate_species(species_list):
@@ -311,7 +311,7 @@ def check_tracking_table_columns(cursor, plan):
 
 
 def create_tracking_table(conn, cursor, plan):
-	"""Create the WCRP's tracking table (in <code>_wcrp) and attach the
+	"""Create the WCRP's tracking table (in <output_schema>_wcrp) and attach the
 	blank2null trigger.
 
 	Aborts (sys.exit) without touching the table if it already exists, or if

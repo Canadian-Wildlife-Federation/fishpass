@@ -306,7 +306,7 @@ class ExportSqlTests(unittest.TestCase):
 		self.assertIn('array_to_string("downstr_group_ids", \'|\') AS "downstr_group_ids"', sql)
 		self.assertIn('"rank_w_total_upstr_spawn_hab"', sql)
 		self.assertIn('"as_rear_passability"', sql)
-		self.assertTrue(sql.endswith('FROM "ns_wcrp"."ranked_barriers_as_spawn_ns"'))
+		self.assertTrue(sql.endswith('FROM "model_test_wcrp"."ranked_barriers_as_spawn_ns"'))
 
 	def test_structures(self):
 		columns = [
@@ -317,7 +317,7 @@ class ExportSqlTests(unittest.TestCase):
 			("priority", "tt_priority_type", "e", "E"),
 			("estimated_cost_dollars", "numeric", "b", "N"),
 		]
-		sql = ccv.structures_export_sql("ns", columns)
+		sql = ccv.structures_export_sql("ns_wcrp", columns)
 		self.assertIn('"feature_id"::text AS "feature_id"', sql)
 		self.assertIn('"priority"::text AS "priority"', sql)
 		self.assertIn("array_to_string(\"downstr_group_ids_as_spawn\", '|')", sql)

@@ -165,7 +165,7 @@ class BuildViewSqlTests(unittest.TestCase):
 		roles = utils.get_db_roles()
 		plan = self._plan()
 		sql = ccv.build_view_sql(plan, ["waterfalls", "gradients"])
-		view = f"{db.quote_ident(plan['code'] + '_wcrp')}.{db.quote_ident(ccv.VIEW_NAME)}"
+		view = f"{db.quote_ident(plan['output_schema'] + '_wcrp')}.{db.quote_ident(ccv.VIEW_NAME)}"
 		self.assertIn(f"ALTER VIEW {view} OWNER TO {db.quote_ident(roles['owner'])};", sql)
 		for role in roles["grant_all"]:
 			self.assertIn(f"GRANT ALL ON TABLE {view} TO {db.quote_ident(role)};", sql)

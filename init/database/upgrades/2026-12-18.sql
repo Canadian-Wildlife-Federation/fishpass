@@ -1,4 +1,9 @@
 -- Upgrade script: Azure export file URLs, run ids and the 'spatial' export format.
+-- Change of WCRP output schema from <plan_code>_wcrp to <plan_output_schema>_wcrp.
+--
+-- Issues: 
+-- https://github.com/Canadian-Wildlife-Federation/fishpass/issues/48
+-- https://github.com/Canadian-Wildlife-Federation/fishpass/issues/50
 --
 -- Adds support.azure_export_files, where the Azure export saves the URL of every file it
 -- uploads. The export does not create this table: an Azure export stops with an error until
@@ -58,3 +63,26 @@ ALTER TABLE support.azure_export_files OWNER TO fishpass;
 -- UPDATE model_example.azure_exports SET format = 'spatial' WHERE format = 'geopackage';
 -- ALTER TABLE model_example.azure_exports
 --     ADD CONSTRAINT azure_exports_format_check CHECK (format IN ('csv', 'spatial'));
+
+-- =================================================================================
+--  WARNING: the WCRP schema is now named <output_schema>_wcrp, not <code>_wcrp
+-- =================================================================================
+-- The WCRP scripts (tracking table, ranked barriers, combined output view) now read and write
+-- the schema <output_schema>_wcrp. Before this upgrade the schema was named <code>_wcrp.
+--
+-- This affects only a plan whose output_schema is different from its code. For such a plan the
+-- scripts do NOT find the old schema. The next run creates a new, EMPTY tracking table in
+-- <output_schema>_wcrp and ranks the barriers without the hand-entered tracking data. The old
+-- schema is left in place with its tracking data, ranked tables and combined view, which are
+-- no longer updated.
+--
+-- To keep the existing tracking data, rename the old schema BEFORE the next model run. Run the
+-- statement once for each affected plan. The tables and the view move with the schema; their
+-- names do not change.
+--
+-- Example for a plan with code 'ns' and output_schema 'ns_test':
+-- ALTER SCHEMA ns_wcrp RENAME TO ns_test_wcrp;
+--
+-- The rename fails if <output_schema>_wcrp already exists (a model run was made after this
+-- upgrade). In that case compare the two schemas by hand before you drop or rename either one.
+-- After the rename, update any QGIS project that reads the old schema name.
