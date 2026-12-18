@@ -23,20 +23,43 @@ import load_structures as ls  # noqa: E402
 from cabd_client import map_passability  # noqa: E402
 
 
+def make_plan(target_species=("es",), defaults=None, **extra):
+	"""Minimal plan dict for these tests (real plans get these keys from model_plan.DEFAULTS)."""
+	return {
+		"output_schema": "model_test",
+		"target_species": list(target_species),
+		"default_passability_status_value": defaults or {},
+		**extra,
+	}
+
+
 class MapPassabilityTests(unittest.TestCase):
 	def test_documented_codes(self):
-		self.assertEqual(map_passability(1), 0)  # Barrier
-		self.assertEqual(map_passability(2), 0)  # Partial Barrier
-		self.assertEqual(map_passability(3), 1)  # Passable
-		self.assertEqual(map_passability(4), 0)  # Unknown
-		self.assertEqual(map_passability(5), 1)  # NA - No Structure
-		self.assertEqual(map_passability(6), 1)  # NA - Decommissioned / Removed
+		plan = make_plan()
+		self.assertEqual(map_passability(1, "dams", plan), 0)  # Barrier
+		self.assertEqual(map_passability(2, "dams", plan), 0)  # Partial Barrier
+		self.assertEqual(map_passability(3, "dams", plan), 1)  # Passable
+		self.assertEqual(map_passability(4, "dams", plan), 0)  # Unknown
+		self.assertEqual(map_passability(5, "dams", plan), 1)  # NA - No Structure
+		self.assertEqual(map_passability(6, "dams", plan), 1)  # NA - Decommissioned / Removed
 
 	def test_missing_code_defaults_to_impassable(self):
-		self.assertEqual(map_passability(None), 0)
+		self.assertEqual(map_passability(None, "dams", make_plan()), 0)
 
 	def test_unrecognized_code_defaults_to_impassable(self):
-		self.assertEqual(map_passability(99), 0)
+		self.assertEqual(map_passability(99, "dams", make_plan()), 0)
+
+	def test_plan_default_used_for_missing_and_unknown_codes(self):
+		plan = make_plan(defaults={"waterfalls": 0.5})
+		self.assertEqual(map_passability(None, "waterfalls", plan), 0.5)
+		self.assertEqual(map_passability(4, "waterfalls", plan), 0.5)
+		# other feature types without a configured default keep 0
+		self.assertEqual(map_passability(None, "dams", plan), 0)
+		self.assertEqual(map_passability(4, "dams", plan), 0)
+		# known codes ignore the default
+		self.assertEqual(map_passability(1, "waterfalls", plan), 0)
+		self.assertEqual(map_passability(3, "waterfalls", plan), 1)
+		self.assertEqual(map_passability(6, "waterfalls", plan), 1)
 
 
 class BuildCabdRowTests(unittest.TestCase):
@@ -45,7 +68,9 @@ class BuildCabdRowTests(unittest.TestCase):
 			"properties": {"cabd_id": "f1", "feature_type": "dams", "passability_status_code": 3},
 			"geometry": {"coordinates": [-63.5, 45.1]},
 		}
-		cabd_id, species_json, passability_status_code, lon, lat = ls.build_cabd_row(feature, ["chn", "sth"])
+		cabd_id, species_json, passability_status_code, lon, lat = ls.build_cabd_row(
+			feature, "dams", make_plan(["chn", "sth"])
+		)
 		self.assertEqual(cabd_id, "f1")
 		self.assertEqual(passability_status_code, 3)
 		self.assertEqual(lon, -63.5)
@@ -61,34 +86,51 @@ class BuildCabdRowTests(unittest.TestCase):
 			"properties": {"cabd_id": "w1", "passability_status_code": 2, "fall_name_en": "Le Sault"},
 			"geometry": {"coordinates": [-63.5, 45.1]},
 		}
-		row = ls.build_cabd_row(feature, ["chn"], ls.CUSTOM_FEATURE_TYPE_FIELDS["waterfalls"])
+		row = ls.build_cabd_row(feature, "waterfalls", make_plan(["chn"]), ls.CUSTOM_FEATURE_TYPE_FIELDS["waterfalls"])
 		self.assertEqual(row[0], "w1")
 		self.assertEqual(row[3:], ("Le Sault", None, -63.5, 45.1))
+
+	def test_unknown_code_uses_plan_default(self):
+		feature = {
+			"properties": {"cabd_id": "w1", "passability_status_code": 4},
+			"geometry": {"coordinates": [-63.5, 45.1]},
+		}
+		plan = make_plan(["es"], defaults={"waterfalls": 0.5})
+		_, species_json, *_ = ls.build_cabd_row(feature, "waterfalls", plan)
+		self.assertEqual(json.loads(species_json), {"es_rear": 0.5, "es_spawn": 0.5})
 
 
 class ExplodeNewStructurePassabilityTests(unittest.TestCase):
 	def test_rear_only_key_leaves_spawn_defaulted(self):
-		result = ls.explode_new_structure_passability({"es": 1}, None, ["es"])
+		result = ls.explode_new_structure_passability({"es": 1}, None, "beaver_dam", make_plan())
 		self.assertEqual(result, {"es_rear": 1, "es_spawn": 0})
 
 	def test_both_columns_null_means_full_barrier(self):
-		result = ls.explode_new_structure_passability(None, None, ["chn", "sth"])
+		result = ls.explode_new_structure_passability(None, None, "beaver_dam", make_plan(["chn", "sth"]))
 		self.assertEqual(
 			result,
 			{"chn_rear": 0, "chn_spawn": 0, "sth_rear": 0, "sth_spawn": 0},
 		)
 
 	def test_species_not_in_target_species_ignored(self):
-		result = ls.explode_new_structure_passability({"es": 0.5, "wl": 1}, None, ["es"])
+		result = ls.explode_new_structure_passability({"es": 0.5, "wl": 1}, None, "beaver_dam", make_plan())
 		self.assertEqual(result, {"es_rear": 0.5, "es_spawn": 0})
 
 	def test_species_missing_from_both_columns_defaults_to_impassable(self):
 		# a target species absent from both columns is treated as a full barrier, per
-		# structure_new_dataset.md.
-		result = ls.explode_new_structure_passability({"es": 1}, None, ["es", "wl"])
+		# structure_new_dataset.md, when the plan sets no default for the feature type.
+		result = ls.explode_new_structure_passability({"es": 1}, None, "beaver_dam", make_plan(["es", "wl"]))
 		self.assertEqual(
 			result,
 			{"es_rear": 1, "es_spawn": 0, "wl_rear": 0, "wl_spawn": 0},
+		)
+
+	def test_missing_values_use_plan_default_explicit_value_wins(self):
+		plan = make_plan(["es", "wl"], defaults={"beaver_dam": 0.5})
+		result = ls.explode_new_structure_passability({"es": 1}, None, "beaver_dam", plan)
+		self.assertEqual(
+			result,
+			{"es_rear": 1, "es_spawn": 0.5, "wl_rear": 0.5, "wl_spawn": 0.5},
 		)
 
 
@@ -119,14 +161,13 @@ class LoadNewStructuresTests(unittest.TestCase):
 		cursor = FakeCursor(
 			fetch_results=[[("persistent-structure-id", "beaver_dam", {"es": 0.25}, {"es": 1.0}, b"point")]]
 		)
-		plan = {
-			"structure_new_table": "support.new_structures",
-			"structure_types": ["beaver_dam"],
-			"update_scope": ["all"],
-			"target_species": ["es"],
-		}
+		plan = make_plan(
+			structure_new_table="support.new_structures",
+			structure_types=["beaver_dam"],
+			update_scope=["all"],
+		)
 
-		self.assertEqual(ls.load_new_structures(cursor, "model_test", plan, 4617), 1)
+		self.assertEqual(ls.load_new_structures(cursor, plan, 4617), 1)
 		select_sql, _ = cursor.executed[0]
 		insert_sql, params = cursor.executemany_calls[0]
 		self.assertIn("SELECT new_structure_id", select_sql)
@@ -171,12 +212,7 @@ class ApplyStructureUpdatesOrderingTests(unittest.TestCase):
 
 		updated = mod.apply_structure_updates(
 			cursor,
-			"model_test",
-			{
-				"structure_update_table": "support.structure_updates",
-				"update_scope": "plan1",
-				"target_species": ["es"],
-			},
+			make_plan(structure_update_table="support.structure_updates", update_scope="plan1"),
 		)
 		self.assertEqual(updated, 1)
 		update_sql, update_params = cursor.executed[-1]
@@ -189,12 +225,7 @@ class ApplyStructureUpdatesOrderingTests(unittest.TestCase):
 		cursor = FakeCursor(fetch_results=[[]])
 		updated = ls.apply_structure_updates(
 			cursor,
-			"model_test",
-			{
-				"structure_update_table": "support.structure_updates",
-				"update_scope": "plan1",
-				"target_species": ["es"],
-			},
+			make_plan(structure_update_table="support.structure_updates", update_scope="plan1"),
 		)
 		self.assertEqual(updated, 0)
 
@@ -213,8 +244,8 @@ class AddGradientBarriersTests(unittest.TestCase):
 			fetchone_results=[("support.gradient_barriers",)],
 			fetch_results=[[("02YK000",)], [("gb1", ["es"], b"\x00")]],
 		)
-		plan = {"gradient_barriers_table": "support.gradient_barriers"}
-		count = ls.add_gradient_barriers(cursor, "model_test", plan, 4617)
+		plan = make_plan(gradient_barriers_table="support.gradient_barriers")
+		count = ls.add_gradient_barriers(cursor, plan, 4617)
 
 		self.assertEqual(count, 1)
 		regclass_sql, regclass_params = cursor.executed[0]
@@ -231,8 +262,8 @@ class AddGradientBarriersTests(unittest.TestCase):
 			fetchone_results=[("other.gb_table",)],
 			fetch_results=[[("02YK000",)], [("gb1", ["es"], b"\x00")]],
 		)
-		plan = {"gradient_barriers_table": "other.gb_table"}
-		ls.add_gradient_barriers(cursor, "model_test", plan, 4617)
+		plan = make_plan(gradient_barriers_table="other.gb_table")
+		ls.add_gradient_barriers(cursor, plan, 4617)
 
 		regclass_sql, regclass_params = cursor.executed[0]
 		self.assertEqual(regclass_params, ("other.gb_table",))
@@ -242,8 +273,8 @@ class AddGradientBarriersTests(unittest.TestCase):
 
 	def test_missing_table_skips_and_reports_configured_name(self):
 		cursor = FakeCursor(fetchone_results=[(None,)])
-		plan = {"gradient_barriers_table": "other.gb_table"}
-		count = ls.add_gradient_barriers(cursor, "model_test", plan, 4617)
+		plan = make_plan(gradient_barriers_table="other.gb_table")
+		count = ls.add_gradient_barriers(cursor, plan, 4617)
 		self.assertEqual(count, 0)
 
 
@@ -260,7 +291,7 @@ class PopulateCabdTableTests(unittest.TestCase):
 		ls.fetch_feature_type = lambda feature_type, short_names: iter([feature])
 
 		cursor = FakeCursor()
-		count = ls.populate_cabd_table(cursor, "model_test", "dams", ["02YK000"], ["es"], 4617)
+		count = ls.populate_cabd_table(cursor, "dams", ["02YK000"], make_plan(), 4617)
 
 		self.assertEqual(count, 1)
 		self.assertEqual(len(cursor.executemany_calls), 1)
@@ -284,7 +315,7 @@ class PopulateCabdTableTests(unittest.TestCase):
 		ls.fetch_feature_type = lambda feature_type, short_names: iter([feature])
 
 		cursor = FakeCursor()
-		ls.populate_cabd_table(cursor, "model_test", "waterfalls", ["02YK000"], ["es"], 4617)
+		ls.populate_cabd_table(cursor, "waterfalls", ["02YK000"], make_plan(), 4617)
 
 		sql, params = cursor.executemany_calls[0]
 		self.assertIn("passability_status_code, fall_name_en, fall_height_m, geometry", sql)
@@ -297,7 +328,7 @@ class PopulateCabdTableTests(unittest.TestCase):
 		)
 
 		cursor = FakeCursor()
-		count = ls.populate_cabd_table(cursor, "model_test", "dams", [], ["es"], 4617)
+		count = ls.populate_cabd_table(cursor, "dams", [], make_plan(), 4617)
 
 		self.assertEqual(count, 0)
 		self.assertEqual(cursor.executemany_calls, [])
@@ -317,12 +348,12 @@ class PopulateFromCabdRawCacheTests(unittest.TestCase):
 
 		cursor = FakeCursor(fetch_results=[[("02YK000",)]])  # get_aoi_short_names
 		conn = FakeConn()
-		plan = {"structure_types": ["dams", "waterfalls"], "target_species": ["es"]}
+		plan = make_plan(structure_types=["dams", "waterfalls"])
 		# populate_from_cabd's return value is cursor.rowcount from the final all_barriers
 		# INSERT -- FakeCursor.execute() sets rowcount=1 on every call as a simplistic stand-in
 		# for "one statement affected rows", so the returned count here reflects that stub
 		# convention rather than modelling real per-row affected-row counts.
-		count = ls.populate_from_cabd(cursor, conn, "model_test", plan, 4617)
+		count = ls.populate_from_cabd(cursor, conn, plan, 4617)
 
 		self.assertEqual(count, 1)
 		self.assertEqual(conn.commit_count, 2)  # once per feature type
@@ -359,8 +390,8 @@ class PopulateFromCabdRawCacheTests(unittest.TestCase):
 
 		cursor = FakeCursor(fetch_results=[[]])  # get_aoi_short_names returns nothing
 		conn = FakeConn()
-		plan = {"structure_types": ["gradients"], "target_species": ["es"]}
-		count = ls.populate_from_cabd(cursor, conn, "model_test", plan, 4617)
+		plan = make_plan(structure_types=["gradients"])
+		count = ls.populate_from_cabd(cursor, conn, plan, 4617)
 
 		self.assertEqual(count, 0)
 		self.assertEqual(cursor.executed, [])
@@ -373,8 +404,8 @@ class PopulateFromCabdRawCacheTests(unittest.TestCase):
 
 		cursor = FakeCursor(fetch_results=[[]])  # get_aoi_short_names returns nothing
 		conn = FakeConn()
-		plan = {"structure_types": ["dams"], "target_species": ["es"]}
-		ls.populate_from_cabd(cursor, conn, "model_test", plan, 4617)
+		plan = make_plan(structure_types=["dams"])
+		ls.populate_from_cabd(cursor, conn, plan, 4617)
 
 		create_statements = [sql for sql, _ in cursor.executed if sql.startswith("CREATE TABLE")]
 		self.assertEqual(len(create_statements), 1)

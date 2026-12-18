@@ -253,8 +253,7 @@ def compute_route_measures(edges_by_id, predecessors, successor):
 def is_impassable(species_passability_value, species, impassable_threshold, lifestage=None):
 	"""Compute statistics impassable for `species` if either lifestage's
 	value is below impassable_threshold. A missing species_lifestage key is treated as 0
-	(impassable), consistent with new_structures' "missing = full barrier" convention (see
-	load_structures.explode_new_structure_passability).
+	(impassable).
 
 	If `lifestage` ("spawn" or "rear") is given, only that lifestage's value is checked instead of
 	the combined either-lifestage rule -- used to derive lifestage-specific barrier counts (e.g.

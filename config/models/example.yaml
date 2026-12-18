@@ -1,10 +1,19 @@
 # Example model plan file, per fishpass/requirements/inputs/model_plan_file.md.
 # Copy this file to <plan_code>.yaml (code must match the file name) to define a new plan.
 
+# Required. Unique plan code; must match the file name.
 code: example
+
+# Optional. User-friendly name.
 name: Example Plan
+
+# Required. Database schema that all outputs are written to. Existing data is dropped.
 output_schema: model_example
 
+# Required. Area of interest -- exactly one of workunit, province or upstream_of.
+#   workunit:    list of work units (and anything connected to them), or 'all'
+#   province:    list of province/territory codes
+#   upstream_of: list of CHyF stream edge ids; the network upstream of each is unioned
 aoi:
 #  workunit:
 #    - 01DL000
@@ -14,22 +23,64 @@ aoi:
 #  upstream_of:
 #    - 48328d77-181d-43b9-bd83-a70501d55894
 #    - 2ffd9ef1-969e-4ce7-abff-8ce5d837f584
-    
+
+# Required. Species codes of interest (must match codes in the fish species parameter file).
 target_species:
   - as
 
+# Required. Non-empty list of <species>_<lifecycle> combinations to output. Lifecycles:
+# rear, spawn, spawnrear. 'all' may be used in either position (e.g. as_all, all_spawn, all_all).
 reporting_values:
   - as_all
 
+# Required. Barrier types to include, pulled from the CABD API and the new structures table
+# (dams, waterfalls, stream_crossings, gradients, beaver_dams, etc.).
+# "gradients" includes the computed gradient barriers 
 structure_types:
   - dams
   - waterfalls
   - stream_crossings
   - gradients
-  # include "gradients" here to also include computed gradient barriers -- they are
-  # excluded by default, see requirements.md's Load Structures step 6.
 
+# Optional. Passability value (0-1) per structure type for structures with no passability
+# information: CABD features with a missing or 4 (Unknown) passability_status_code, and new
+# structures with no value for a species. Keys must be in structure_types; types not listed use 0.
+#default_passability_status_value:
+#  waterfalls: 1
+
+# Optional. Max distance (m) to find the closest stream edge to a structure point. Default: 100.
 structure_snap_edge_distance_m: 100
+
+# Optional. When snapping a structure, an existing vertex within this distance (m) of the
+# closest point on the edge is used; otherwise a new vertex is inserted. Default: 50.
 structure_snap_vertex_distance_m: 50
+
+# Optional. Max distance (m) to find the closest stream edge to a habitat update point. Default: 100.
 habitat_point_snap_edge_distance_m: 100
+
+# Optional. When snapping a habitat point, an existing vertex within this distance (m) of the
+# closest point on the edge is used; otherwise a new vertex is inserted. Default: 50.
 habitat_point_snap_vertex_distance_m: 50
+
+# Optional input tables (defaults shown).
+#structure_update_table: support.structure_updates
+#structure_new_table: support.new_structures
+#habitat_update_table: support.habitat_updates
+#gradient_barriers_table: support.gradient_barriers
+
+# Optional. Scope value used to filter structure and habitat updates. Defaults to 'code' value of the plan.
+#update_scope: example
+
+# Optional. A structure is impassable for a species/lifestage if its passability_status_value
+# is less than this threshold. Default: 1.0 (everything != 1 is considered impassable).
+#impassable_threshold: 1.0
+
+# Optional. Replaces (does not merge with) config/fishpass.yaml's
+# structure_classification.natural_feature_types for this plan. Any feature_type not in
+# the effective list is classified as anthropogenic.
+#natural_feature_types_override:
+#  - waterfalls
+
+# Optional WCRP overrides. Defaults come from the 'wcrp' section of config/fishpass.yaml.
+#label_in_wcrp_rank_threshold: 30
+#min_avg_gain_km: 0.5

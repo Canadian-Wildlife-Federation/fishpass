@@ -11,12 +11,13 @@ RESULT_CAP = 50_000  # confirmed API limit
 DEFAULT_CHUNK_SIZE = 15  # work units per request, kept comfortably under the 50,000 cap
 REQUEST_TIMEOUT_S = 120
 
-# Load Structures step 2: passability_status_code -> 0/1 passability value.
+# Load Structures step 2: passability_status_code -> passability value. Code 4 (Unknown) and a
+# missing code use the plan's default_passability_status_value when one is set (see map_passability).
 PASSABILITY_CODE_MAP = {
 	1: 0,  # Barrier
 	2: 0,  # Partial Barrier
 	3: 1,  # Passable
-	4: 0,  # Unknown
+	4: 0,  # Unknown -- fallback when the plan sets no default_passability_status_value for the feature type
 	5: 1,  # Should not exist - these are excluded from analysis
 	6: 1,  # NA - Decommissioned / Removed
 }
@@ -31,11 +32,12 @@ CUSTOM_FEATURE_TYPE_FIELDS = {
 }
 
 
-def map_passability(status_code):
-	"""Map a CABD passability_status_code to a 0/1 passability value. A missing/unrecognized
-	code is treated as 0 (impassable)"""
-	if status_code is None:
-		return 0
+def map_passability(status_code, feature_type, plan):
+	"""Map a CABD passability_status_code to a passability value. A missing code or 4 (Unknown)
+	uses the plan's default_passability_status_value for feature_type, falling back to the
+	map's value for 4 (0). An unrecognized code is treated as 0 (impassable)."""
+	if status_code is None or status_code == 4:  # missing or Unknown
+		return plan["default_passability_status_value"].get(feature_type, PASSABILITY_CODE_MAP[4])
 	return PASSABILITY_CODE_MAP.get(status_code, 0)
 
 

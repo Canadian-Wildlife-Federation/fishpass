@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 import yaml
-
 from utils import IDENTIFIER_RE, LIFESTAGES_ALL, MODELS_DIR, SAFE_NAME_RE, WCRP_SETTINGS
 
 DEFAULTS = {
@@ -20,6 +19,9 @@ DEFAULTS = {
 	"gradient_barriers_table": "support.gradient_barriers",
 	"impassable_threshold": 1.0,
 	"natural_feature_types_override": None,
+	# Passability value, per structure type, for CABD features with no/Unknown (4)
+	# passability_status_code and new_structures species with no value. Types not listed use 0.
+	"default_passability_status_value": {},
 	# WCRP per-plan overrides. None = use the default from config/fishpass.yaml's 'wcrp'
 	# section (resolved at use time by utils.wcrp_setting).
 	"label_in_wcrp_rank_threshold": None,
@@ -163,6 +165,22 @@ def load_model_plan(plan_code, models_dir=MODELS_DIR):
 	override = data.get("natural_feature_types_override")
 	if override is not None and (not isinstance(override, list) or not all(isinstance(v, str) for v in override)):
 		_fail(plan_path, "natural_feature_types_override must be a list of feature_type strings")
+
+	defaults = data.get("default_passability_status_value")
+	if defaults is None:
+		data.pop("default_passability_status_value", None)
+	elif isinstance(defaults, dict) and "gradients" in defaults:
+		# gradient barriers take their passability from the gradient barriers table, never from this default
+		_fail(plan_path, "default_passability_status_value cannot include 'gradients'")
+	elif not isinstance(defaults, dict) or not all(
+		ft in data["structure_types"] and not isinstance(v, bool) and isinstance(v, (int, float)) and 0 <= v <= 1
+		for ft, v in defaults.items()
+	):
+		_fail(
+			plan_path,
+			"default_passability_status_value must map structure_types entries to numbers between 0 and 1, "
+			f"got {defaults!r}",
+		)
 
 	reporting_species_lifecycles = expand_reporting_values(data["reporting_values"], data["target_species"], plan_path)
 
