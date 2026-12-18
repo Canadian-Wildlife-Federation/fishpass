@@ -14,10 +14,11 @@ run if it doesn't exist yet, and skipped (left untouched) if it does. Either out
 the log and, when run in GitHub Actions, to the job summary. This happens before the output schema
 is touched, so a missing database-wide support object fails immediately.
 
-Azure export (docs/azure_exports.md): every run fills <output_schema>.azure_exports and
+Azure export (docs/model_exports.md): every run fills <output_schema>.azure_exports and
 <output_schema>.run_metadata, so the export can be run later on its own (azure_export.py). With
 --export-to-azure the export also runs at the end of the model run, and the export settings are
-checked before the model starts. If the export fails the run exits with an error, but the model
+checked before the model starts. --export-format (geopackage, kmz or both) sets the file format of
+the spatial datasets. If the export fails the run exits with an error, but the model
 results (already committed) are kept. For local runs, --export-to-local --local-export-directory <dir>
 writes the same files to a local directory instead (refused in GitHub Actions).
 """
@@ -65,14 +66,21 @@ def parse_args():
 	return parser.parse_args()
 
 
-def run_export(conn, plan, export_location, export_type, version, local_export_directory):
+def run_export(conn, plan, export_location, export_type, version, local_export_directory, export_format):
 	"""Run the export; on failure log it, note it in the job summary and exit with an error.
 	The model results are already committed, so they are kept."""
 	label = "Azure export" if export_location == "azure" else "Local export"
 	logger.info("Running %s", label)
 	try:
 		azure_export.run_export(
-			conn, plan["code"], plan["output_schema"], export_location, export_type, version, local_export_directory
+			conn,
+			plan["code"],
+			plan["output_schema"],
+			export_location,
+			export_type,
+			version,
+			local_export_directory,
+			export_format,
 		)
 	except (Exception, SystemExit) as e:
 		logger.error("%s failed: %s", label, e)
@@ -130,7 +138,9 @@ def main():
 	)
 	if export_location:
 		export_version = azure_export.validate_export_args(args.export_type, args.export_version)
-		azure_export.check_export_environment(plan["code"], export_location, args.local_export_directory)
+		azure_export.check_export_environment(
+			plan["code"], export_location, args.local_export_directory, args.export_format
+		)
 
 	logger.info("Running model plan %r -> output schema %r", plan["code"], plan["output_schema"])
 
@@ -201,7 +211,15 @@ def main():
 		logger.info("Model run complete (%dmin, %dsec)", minutes, seconds)
 
 		if export_location:
-			run_export(conn, plan, export_location, args.export_type, export_version, args.local_export_directory)
+			run_export(
+				conn,
+				plan,
+				export_location,
+				args.export_type,
+				export_version,
+				args.local_export_directory,
+				args.export_format,
+			)
 
 	except Exception:
 		conn.rollback()

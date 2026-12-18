@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
-"""Export a model run's results to Azure Blob Storage (fishpass_engine/docs/azure_exports.md).
+"""Export a model run's results to Azure Blob Storage (fishpass_engine/docs/model_exports.md).
 
 Two control tables in the plan's output schema drive the export, so it only needs the database:
 
-  * <output_schema>.azure_exports -- one row per file: file_name, sql, format (csv/geopackage).
+  * <output_schema>.azure_exports -- one row per dataset: file_name, sql, format (csv/spatial).
     The scripts that create each output add its row during the model run.
-  * <output_schema>.run_metadata  -- one row of run details (run date/time, GitHub user/branch/
-    commit, runtime, and the plan + species parameter files used for the run).
+  * <output_schema>.run_metadata  -- one row of run details (run id, run date/time, GitHub
+    user/branch/commit, runtime, and the plan + species parameter files used for the run).
 
 Files go to the container `fishpass-<plan code>` under
-`runs/<type>/<code>[_<version>]_<yyyymmddhhmmss>/`, named with the same prefix.
+`runs/<type>/<code>[_<version>]_<yyyymmddhhmmss>/`, named with the same prefix. Spatial datasets
+are written as GeoPackage, KMZ or both (--export-format); the others as CSV.
+
+An Azure export also saves the URL of every uploaded file to support.azure_export_files, as each
+file is uploaded. The table is created by init/database/upgrades/2026-12-18.sql (not by this script).
 
 Azure sign-in uses DefaultAzureCredential: on GitHub this is the azure/login (OIDC) session; locally
 it is the user's `az login`. No Azure secret is stored. The storage account comes from the
-AZURE_STORAGE_ACCOUNT_URL environment variable. GeoPackages are written with GDAL's ogr2ogr, which
-must be on PATH.
+AZURE_STORAGE_ACCOUNT_URL environment variable. GeoPackage and KMZ files are written with GDAL's
+ogr2ogr, which must be on PATH (KMZ also needs GDAL's LIBKML driver).
 
 Run on its own (the export-only GitHub action) with:
-    python azure_export.py <plan_code> --export-to-azure --export-type versioned --export-version v1.2
+    python azure_export.py <plan_code> --export-to-azure --export-type versioned --export-version v1.2 --export-format both
 
 For local runs only, the files can instead be written to a local directory (same folder layout and
 file names as in Azure, under <directory>/<container>/). No Azure sign-in is needed:
@@ -34,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -53,14 +58,29 @@ logger = logging.getLogger(__name__)
 EXPORTS_TABLE = "azure_exports"
 METADATA_TABLE = "run_metadata"
 
+# The URL of every file uploaded to Azure is saved here. The table is created by the upgrade
+# script, not by this script.
+SUPPORT_SCHEMA = "support"
+EXPORT_FILES_TABLE = "azure_export_files"
+
 EXPORT_TYPES = ("versioned", "unversioned")
 EXPORT_LOCATIONS = ("azure", "local")
+# The file format(s) the spatial datasets are written in (--export-format).
+EXPORT_FORMATS = ("geopackage", "kmz", "both")
 VERSION_RE = re.compile(r"^[A-Za-z0-9_.]{1,16}$")
 
-# format -> (file extension, blob content type)
-FORMATS = {
+# The azure_exports.format values. A spatial dataset is written in the chosen export format(s).
+FORMATS = ("csv", "spatial")
+
+# Column names a spatial export must not return: GDAL's LIBKML driver writes them as the KML
+# feature id, name and description and leaves them out of the KMZ attribute table.
+KML_RESERVED_COLUMNS = ("id", "name", "description")
+
+# file format -> (file extension, blob content type)
+FILE_FORMATS = {
 	"csv": ("csv", "text/csv"),
 	"geopackage": ("gpkg", "application/geopackage+sqlite3"),
+	"kmz": ("kmz", "application/vnd.google-earth.kmz"),
 }
 YAML_CONTENT_TYPE = "application/yaml"
 
@@ -85,11 +105,12 @@ def create_export_tables(cursor, output_schema):
 			id serial PRIMARY KEY,
 			file_name varchar NOT NULL UNIQUE,
 			sql text NOT NULL,
-			format varchar NOT NULL CHECK (format IN ('csv', 'geopackage'))
+			format varchar NOT NULL CHECK (format IN ('csv', 'spatial'))
 		);
 	""")
 	cursor.execute(f"""
 		CREATE TABLE {schema}.{METADATA_TABLE} (
+			run_id uuid NOT NULL DEFAULT gen_random_uuid(),
 			run_datetime timestamptz NOT NULL,
 			github_user varchar,
 			github_branch varchar,
@@ -114,9 +135,31 @@ def add_export(cursor, output_schema, file_name, sql, fmt):
 	)
 
 
+def check_spatial_columns(cursor, output_schema, exports):
+	"""Exit if the SQL of any spatial export returns a column that KML reserves. Run at the start
+	of an export, before any file is written. The column names are read from the database without
+	fetching any rows."""
+	problems = []
+	for file_name, sql, fmt in exports:
+		if fmt != "spatial":
+			continue
+		cursor.execute(f"SELECT * FROM ({_clean_sql(sql)}) AS export_columns LIMIT 0;")
+		reserved = [d[0] for d in cursor.description or [] if d[0].lower() in KML_RESERVED_COLUMNS]
+		if reserved:
+			problems.append(f"{file_name} ({', '.join(reserved)})")
+	if problems:
+		sys.exit(
+			f"Cannot export: spatial export(s) {'; '.join(problems)} return column(s) that cannot be exported. "
+			f"KML reserves {', '.join(KML_RESERVED_COLUMNS)}, so GDAL leaves them out of the KMZ attribute "
+			f"table. Rename them in the sql column of {output_schema}.{EXPORTS_TABLE} (e.g. id AS stream_id) "
+			f"and run the export again."
+		)
+
+
 def write_run_metadata(cursor, output_schema, plan_code, run_started, total_runtime):
 	"""Save the run details to <output_schema>.run_metadata (one row). `run_started` is a
-	timezone-aware datetime and `total_runtime` a timedelta."""
+	timezone-aware datetime and `total_runtime` a timedelta. The row's run_id is filled in by the
+	database (the column default)."""
 	model_plan_file = (MODELS_DIR / f"{plan_code}.yaml").read_text(encoding="utf-8")
 	species_parameter_file = SPECIES_PARAMS_FILE.read_text(encoding="utf-8")
 	user, branch, sha = run_details()
@@ -229,10 +272,12 @@ def _yaml_value(value):
 	return "null" if value is None else json.dumps(str(value))
 
 
-def metadata_yaml(meta, export_type, version, export_datetime):
-	"""The metadata.yaml content, in the field order given in azure_exports.md."""
+def metadata_yaml(meta, export_type, version, export_datetime, export_id):
+	"""The metadata.yaml content, in the field order given in model_exports.md."""
 	fields = [
 		("plan_code", meta["plan_code"]),
+		("run_id", meta["run_id"]),
+		("export_id", export_id),
 		("export_type", export_type),
 		("version", version),
 		("run_datetime", utc_iso(meta["run_datetime"])),
@@ -252,20 +297,35 @@ def check_ogr2ogr():
 	if not shutil.which("ogr2ogr"):
 		sys.exit(
 			"ogr2ogr was not found on PATH. Install GDAL (on Windows: OSGeo4W or QGIS; on Ubuntu: "
-			"apt-get install gdal-bin) -- it is needed to write the GeoPackage exports."
+			"apt-get install gdal-bin) -- it is needed to write the GeoPackage and KMZ exports."
 		)
 
 
-def check_export_environment(plan_code, export_location, local_export_directory=None):
+def check_kmz_driver():
+	"""KMZ files are written by GDAL's LIBKML driver, which is not in every GDAL build."""
+	result = subprocess.run(["ogr2ogr", "--formats"], capture_output=True, text=True)
+	if "LIBKML" not in result.stdout:
+		sys.exit(
+			"This GDAL install has no LIBKML driver, which is needed to write the KMZ exports. "
+			"Install a GDAL build that includes it, or use the geopackage export format."
+		)
+
+
+def check_export_environment(plan_code, export_location, local_export_directory=None, export_format="geopackage"):
 	"""Checks that need no database or Azure sign-in, run before a model run starts so bad
-	settings fail early: container name and ogr2ogr, then for Azure the packages and account URL,
-	or for a local export that we are not on GitHub and the directory can be created."""
+	settings fail early: container name, ogr2ogr and (for KMZ) its LIBKML driver, then for Azure
+	the packages and account URL, or for a local export that we are not on GitHub and the
+	directory can be created."""
 	if export_location not in EXPORT_LOCATIONS:
 		sys.exit(f"Invalid export location {export_location!r} (expected azure or local)")
+	if export_format not in EXPORT_FORMATS:
+		sys.exit(f"Invalid export format {export_format!r} (expected one of {', '.join(EXPORT_FORMATS)})")
 	if export_location == "local" and os.environ.get("GITHUB_ACTIONS") == "true":
 		sys.exit("Local export is not available in GitHub Actions; use the Azure export.")
 	container_name(plan_code)
 	check_ogr2ogr()
+	if export_format != "geopackage":
+		check_kmz_driver()
 
 	if export_location == "local":
 		if not local_export_directory:
@@ -357,9 +417,9 @@ def _pg_value(value):
 	return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def ogr2ogr_command(path, sql, layer_name):
-	"""The ogr2ogr command for one GeoPackage. The password is NOT in it -- it is passed in the
-	PGPASSWORD environment variable, so it never shows in a process list or log."""
+def ogr2ogr_command(path, sql, layer_name, file_format="geopackage"):
+	"""The ogr2ogr command for one GeoPackage or KMZ file. The password is NOT in it -- it is
+	passed in the PGPASSWORD environment variable, so it never shows in a process list or log."""
 	pg = "PG:" + " ".join(
 		f"{key}={_pg_value(os.environ[env])}"
 		for key, env in (
@@ -369,26 +429,39 @@ def ogr2ogr_command(path, sql, layer_name):
 			("user", "FISHPASS_USER"),
 		)
 	)
+	if file_format == "kmz":
+		# The LIBKML driver writes a KMZ when the file name ends in .kmz. KML is always WGS84 lon/lat.
+		driver, format_options = "LIBKML", ["-t_srs", "EPSG:4326"]
+	else:
+		driver, format_options = "GPKG", ["-lco", "GEOMETRY_NAME=geometry"]
 	return [
 		"ogr2ogr",
 		"-f",
-		"GPKG",
+		driver,
 		str(path),
 		pg,
 		"-sql",
 		_clean_sql(sql),
 		"-nln",
 		layer_name,
-		"-lco",
-		"GEOMETRY_NAME=geometry",
+		*format_options,
 	]
 
 
-def write_geopackage(sql, path, layer_name):
+def _run_ogr2ogr(sql, path, layer_name, file_format):
 	env = dict(os.environ, PGPASSWORD=os.environ["FISHPASS_PASSWORD"])
-	result = subprocess.run(ogr2ogr_command(path, sql, layer_name), env=env, capture_output=True, text=True)
+	command = ogr2ogr_command(path, sql, layer_name, file_format)
+	result = subprocess.run(command, env=env, capture_output=True, text=True)
 	if result.returncode != 0:
 		raise RuntimeError(f"ogr2ogr failed for {layer_name}: {result.stderr.strip()}")
+
+
+def write_geopackage(sql, path, layer_name):
+	_run_ogr2ogr(sql, path, layer_name, "geopackage")
+
+
+def write_kmz(sql, path, layer_name):
+	_run_ogr2ogr(sql, path, layer_name, "kmz")
 
 
 # =================================================================================
@@ -398,7 +471,7 @@ def read_run_metadata(cursor, output_schema):
 	cursor.execute(
 		f"""
 		SELECT run_datetime, github_user, github_branch, commit_sha, plan_code, total_runtime,
-			model_plan_file, species_parameter_file
+			model_plan_file, species_parameter_file, run_id
 		FROM {quote_ident(output_schema)}.{METADATA_TABLE};
 		"""
 	)
@@ -414,6 +487,7 @@ def read_run_metadata(cursor, output_schema):
 		"total_runtime",
 		"model_plan_file",
 		"species_parameter_file",
+		"run_id",
 	)
 	return dict(zip(keys, rows[0]))
 
@@ -431,18 +505,60 @@ def _schema_hint(output_schema):
 	)
 
 
-def run_export(conn, plan_code, output_schema, export_location, export_type, version, local_export_directory=None):
-	"""Write every file listed in azure_exports, plus the three metadata files, to Azure
+def record_export_file(cursor, file_name, url, meta, export_type, version, export_id, export_datetime):
+	"""Save the URL of one uploaded file to support.azure_export_files. A file exported again to
+	the same URL updates its existing row."""
+	cursor.execute(
+		f"""
+		INSERT INTO {SUPPORT_SCHEMA}.{EXPORT_FILES_TABLE}
+			(url, run_id, export_id, plan_code, export_type, version, file_name, run_datetime, export_datetime)
+		VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+		ON CONFLICT (url) DO UPDATE
+			SET export_id = EXCLUDED.export_id, export_datetime = EXCLUDED.export_datetime;
+		""",
+		(
+			url,
+			meta["run_id"],
+			export_id,
+			meta["plan_code"],
+			export_type,
+			version,
+			file_name,
+			meta["run_datetime"],
+			export_datetime,
+		),
+	)
+
+
+def run_export(
+	conn,
+	plan_code,
+	output_schema,
+	export_location,
+	export_type,
+	version,
+	local_export_directory=None,
+	export_format="geopackage",
+):
+	"""Write every dataset listed in azure_exports, plus the three metadata files, to Azure
 	(export_location "azure") or to a local directory (export_location "local", local runs only).
-	Existing files with the same name are overwritten. Returns the blob URLs or local file paths."""
+	Spatial datasets are written in the chosen export_format (geopackage, kmz or both). Existing
+	files with the same name are overwritten. An Azure export also saves each file's URL to
+	support.azure_export_files as soon as the file is uploaded, so a failed export still lists the
+	files it wrote. Returns the blob URLs or local file paths."""
 	version = validate_export_args(export_type, version)
-	check_export_environment(plan_code, export_location, local_export_directory)
+	check_export_environment(plan_code, export_location, local_export_directory, export_format)
 
 	with conn.cursor() as cursor:
 		missing = [t for t in (EXPORTS_TABLE, METADATA_TABLE) if not table_exists(cursor, output_schema, t)]
 		if missing:
 			sys.exit(
 				f"Cannot export: {output_schema} has no {' or '.join(missing)} table. {_schema_hint(output_schema)}"
+			)
+		if export_location == "azure" and not table_exists(cursor, SUPPORT_SCHEMA, EXPORT_FILES_TABLE):
+			sys.exit(
+				f"Cannot export: {SUPPORT_SCHEMA}.{EXPORT_FILES_TABLE} does not exist. "
+				f"The database needs to be upgraded to include support.azure_export_files."
 			)
 		meta = read_run_metadata(cursor, output_schema)
 		if meta["plan_code"] != plan_code:
@@ -451,10 +567,19 @@ def run_export(conn, plan_code, output_schema, export_location, export_type, ver
 				f"not {plan_code!r}. {_schema_hint(output_schema)}"
 			)
 		exports = read_exports(cursor, output_schema)
+		invalid = [f"{file_name} ({fmt})" for file_name, _sql, fmt in exports if fmt not in FORMATS]
+		if invalid:
+			sys.exit(
+				f"Cannot export: {output_schema}.{EXPORTS_TABLE} has an invalid format for "
+				f"{', '.join(invalid)} (expected one of {', '.join(FORMATS)})."
+			)
+		check_spatial_columns(cursor, output_schema, exports)
 	conn.commit()
 
 	folder = run_folder(plan_code, version, meta["run_datetime"])
 	export_datetime = datetime.now(timezone.utc)
+	export_id = uuid.uuid4()
+	spatial_formats = ("geopackage", "kmz") if export_format == "both" else (export_format,)
 	uploaded = []
 
 	if export_location == "azure":
@@ -465,8 +590,13 @@ def run_export(conn, plan_code, output_schema, export_location, export_type, ver
 		def upload(local_path, file_name, content_type):
 			blob = blob_name(export_type, folder, file_name)
 			upload_file(container, local_path, blob, content_type)
+			url = f"{container.url}/{blob}"
+			# Saved and committed straight away, so the file is listed even if a later file fails.
+			with conn.cursor() as cursor:
+				record_export_file(cursor, file_name, url, meta, export_type, version, export_id, export_datetime)
+			conn.commit()
 			local_path.unlink()
-			uploaded.append(f"{container.url}/{blob}")
+			uploaded.append(url)
 			logger.info("  uploaded %s", blob)
 
 	else:
@@ -482,40 +612,50 @@ def run_export(conn, plan_code, output_schema, export_location, export_type, ver
 			logger.info("  wrote %s", target)
 
 	logger.info(
-		"Exporting %d file(s) + metadata for plan %s to %s/runs/%s/%s",
+		"Exporting %d file(s) + metadata for plan %s to %s/runs/%s/%s (run id %s, export id %s)",
 		len(exports),
 		plan_code,
 		destination,
 		export_type,
 		folder,
+		meta["run_id"],
+		export_id,
 	)
 
 	with tempfile.TemporaryDirectory() as tmp:
 		tmp = Path(tmp)
 
 		for file_name, sql, fmt in exports:
-			ext, content_type = FORMATS[fmt]
-			path = tmp / f"{file_name}.{ext}"
-			logger.info("  writing %s.%s", file_name, ext)
-			if fmt == "csv":
-				write_csv(conn, sql, path)
-				conn.commit()
-			else:
-				write_geopackage(sql, path, file_name)
-			upload(path, f"{file_name}.{ext}", content_type)
+			# A spatial dataset is written once per chosen export format.
+			for file_format in ("csv",) if fmt == "csv" else spatial_formats:
+				ext, content_type = FILE_FORMATS[file_format]
+				path = tmp / f"{file_name}.{ext}"
+				logger.info("  writing %s.%s", file_name, ext)
+				if file_format == "csv":
+					write_csv(conn, sql, path)
+					conn.commit()
+				elif file_format == "kmz":
+					write_kmz(sql, path, file_name)
+				else:
+					write_geopackage(sql, path, file_name)
+				upload(path, f"{file_name}.{ext}", content_type)
 
 		for file_name, text in (
 			("model_plan.yaml", meta["model_plan_file"]),
 			("fish_species_parameters.yaml", meta["species_parameter_file"]),
-			("metadata.yaml", metadata_yaml(meta, export_type, version, export_datetime)),
+			("metadata.yaml", metadata_yaml(meta, export_type, version, export_datetime, export_id)),
 		):
 			path = tmp / file_name
 			path.write_text(text or "", encoding="utf-8")
 			upload(path, file_name, YAML_CONTENT_TYPE)
 
+	ids = f"Run id `{meta['run_id']}`, export id `{export_id}`."
+	if export_location == "azure":
+		ids += f" The URLs were saved to `{SUPPORT_SCHEMA}.{EXPORT_FILES_TABLE}`."
+
 	write_job_summary(
 		f"### {label}\n:white_check_mark: Exported {len(uploaded)} file(s) to "
-		f"`{destination}/runs/{export_type}/{folder}/`.\n\n" + "\n".join(f"- {url}" for url in uploaded)
+		f"`{destination}/runs/{export_type}/{folder}/`.\n\n{ids}\n\n" + "\n".join(f"- {url}" for url in uploaded)
 	)
 	logger.info("%s complete: %d file(s).", label, len(uploaded))
 	return uploaded
@@ -534,6 +674,12 @@ def add_export_args(parser):
 	)
 	parser.add_argument(
 		"--local-export-directory", default=None, help="Directory to write to (required with --export-to-local)"
+	)
+	parser.add_argument(
+		"--export-format",
+		choices=EXPORT_FORMATS,
+		default="geopackage",
+		help="File format for the spatial datasets (the others are always CSV). Default: geopackage",
 	)
 
 
@@ -579,7 +725,7 @@ def main():
 	from model_plan import load_model_plan  # lazy: imports yaml
 
 	plan = load_model_plan(args.plan_code)
-	check_export_environment(plan["code"], export_location, args.local_export_directory)
+	check_export_environment(plan["code"], export_location, args.local_export_directory, args.export_format)
 	if args.check_only:
 		logger.info("Export settings for plan %s are valid.", plan["code"])
 		return
@@ -595,6 +741,7 @@ def main():
 			args.export_type,
 			version,
 			args.local_export_directory,
+			args.export_format,
 		)
 	finally:
 		conn.close()

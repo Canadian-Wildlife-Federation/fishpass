@@ -24,6 +24,19 @@ at the top of each script for the `psql` command and the variables it needs.
 
 Run `fishpass_user.sql` first, since the other scripts create objects for the `fishpass` role.
 
+### Upgrade Scripts
+
+Changes made to the database after its first setup are in [init/database/upgrades](../init/database/upgrades),
+one script per change, named by date. They are also run by hand.
+
+**Run every init script above first, then every upgrade script, in date order.** This applies to a
+new database as well: the init scripts are not updated with the changes made by the upgrade scripts.
+On an existing database, run the upgrade scripts that have not been run on it yet.
+
+| Script | Sets up |
+| --- | --- |
+| [2026-12-18.sql](../init/database/upgrades/2026-12-18.sql) | The `support.azure_export_files` table, where the Azure export saves the URL of every file it uploads. Also has optional statements to upgrade a model run made before this change, so it can be exported without re-running the model. |
+
 ## Prerequisites
 
 * A properly configured database -- see [Database Setup](#database-setup).
@@ -76,6 +89,7 @@ Run the **FishPass Modelling Engine** GitHub Action (`workflow_dispatch`, manual
   * **plan_code** - the plan to execute
   * **export_to_azure** - true/false if you want the model results exported to a (publicly accessible) Azure blob storage container
   * **export_type** - versioned or unversioned (affects the Azure export filenames)
+  * **export_format** - geopackage, kmz or both: the file format for the spatial datasets. Datasets with no geometry are always exported as CSV.
   * **version** - applies to versioned exports only, the version number for the exported results (affects the Azure export filenames)
 
 Database & Azure connection details come from GitHub Actions secrets
@@ -87,11 +101,13 @@ never stored in a config file or logged.
 
 The **FishPass Azure Export** action exports the last model run of a plan again without re-running the model. Use it after a failed export, or to publish a reviewed unversioned run as a versioned one. Files with the same name are overwritten.
 
-This action takes the plan_code, export_type, and version parameters as described above for the **FishPass Modelling Engine** action.
+This action takes the plan_code, export_type, export_format, and version parameters as described above for the **FishPass Modelling Engine** action.
 
 The output schema comes from the current plan file. The export-only action finds the output schema from the plan file on the branch it runs from. If the plan's output_schema has changed since the model ran, the export won't find the run and will stop with an error.
 
-For further details see [Azure Exports](../fishpass_engine/docs/azure_exports.md).
+Every Azure export saves the URL of each file to the `support.azure_export_files` table as soon as the file is uploaded, along with the plan, the export type and version, the model run and export date/times, and a `run_id` and `export_id`. The table is created by the [upgrade script](#upgrade-scripts); the export stops with an error if it is missing.
+
+For further details see [Model Exports](docs/model_exports.md).
 
 ## Running - Locally
 
@@ -107,7 +123,7 @@ If you want to run the model locally and export the results to Azure you need en
    5-10 minutes to take effect.
 2. **Supporting Tools** - You need the following tools installed locally
    * The Azure CLI
-   * GDAL, so that `ogr2ogr` is on PATH. The export needs it to write the GeoPackage files.
+   * GDAL, so that `ogr2ogr` is on PATH. The export needs it to write the GeoPackage and KMZ files. KMZ also needs GDAL's LIBKML driver (included with QGIS / OSGeo4W). On Windows, run from the OSGeo4W Shell so that GDAL can find its PROJ data.
 3. **Azure Login** - Before running you must sign in to Azure via the CLI using `az login`.
 
 
@@ -128,6 +144,9 @@ powershell
 ```
 .\fishpass_engine\run.ps1 myplan -ExportToAzure -ExportType versioned -ExportVersion v1.2
 ```
+```
+.\fishpass_engine\run.ps1 myplan -ExportToAzure -ExportType unversioned -ExportFormat both
+```
 
 bash
 ```
@@ -137,6 +156,12 @@ bash
 ```
 ./fishpass_engine/run.sh myplan --export-to-azure --export-type versioned --export-version v1.2
 ```
+
+```
+./fishpass_engine/run.sh myplan --export-to-azure --export-type unversioned --export-format both
+```
+
+The export format (`-ExportFormat` / `--export-format`) is `geopackage` (the default), `kmz` or `both`. It works the same way for the local directory and export-only commands below.
 
 **Run Model & Export (to Local Directory)**
 
@@ -170,7 +195,7 @@ python fishpass_engine/scripts/run_model.py myplan
 
 **Run Export Only (to Azure)**
 ```
-python fishpass_engine/scripts/azure_export.py myplan --export-to-azure --export-type versioned --export-version v1.0
+python fishpass_engine/scripts/azure_export.py myplan --export-to-azure --export-type versioned --export-version v1.0 --export-format kmz
 ```
 
 **Run Export Only (to Local Directory)**
@@ -210,7 +235,7 @@ python -m unittest discover -s fishpass_engine/tests -p "test_*.py" -v
 | `postprocess_views.py` | Create Barrier Views (also the single source of the barrier length-field names, `barrier_length_fields`) |
 | `rank_barriers.py` | Rank Barriers (`<code>_wcrp.ranked_barriers_<species>_<lifecycle>_<code>`) |
 | `create_combined_view.py` | Create Combined View (`<code>_wcrp.combined_output_table_vw`) |
-| `azure_export.py` | Azure export: the `azure_exports` / `run_metadata` tables, and the export itself (also the export-only CLI) |
+| `azure_export.py` | Azure export: the `azure_exports` / `run_metadata` tables, the export itself (also the export-only CLI), and saving the file URLs to `support.azure_export_files` |
 | `create_wcrp_tracking_table.py` | Pre-run WCRP setup: `sync_wcrp_tracking_enums` (syncs the `support.tt_*` enums from `config/fishpass.yaml`) and `ensure_tracking_table` (creates the tracking table if missing) |
 | `db.py` | Shared DB connection/identifier-quoting helpers, `as_role` role switching, catalog checks |
 | `utils.py` | Shared non-DB helpers: repo paths, shared constants (`IDENTIFIER_RE`, `SAFE_NAME_RE`, `SNAPPED_GEOMETRY_SRID`), `setup_logging`, `config/fishpass.yaml` loaders (`get_db_roles`, `wcrp_setting`, `natural_feature_types`), run details, GitHub Actions job summary |

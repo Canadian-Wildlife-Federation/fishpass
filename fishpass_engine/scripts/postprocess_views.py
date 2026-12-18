@@ -315,9 +315,9 @@ def create_watershed_summary_statistics(cursor, output_schema, reporting_species
 
 
 # =================================================================================
-#  AZURE EXPORTS (fishpass_engine/docs/azure_exports.md -- Data Exports)
+#  AZURE EXPORTS (fishpass_engine/docs/model_exports.md -- Data Exports)
 # =================================================================================
-# Column lists are hard-coded to match azure_exports.md. downstream_edge_id is
+# Column lists are hard-coded to match model_exports.md. downstream_edge_id is
 # never exported: edge ids are internal to a run and change every model run.
 
 # Lifecycle order of the columns in the export files.
@@ -360,7 +360,7 @@ EXPORT_SUMMARY_FIELDS = (
 
 
 def natural_barriers_export_sql(output_schema, species, lifecycles):
-	"""SQL for the natural_barriers_<species> GeoPackage export."""
+	"""SQL for the natural_barriers_<species> spatial export."""
 	columns = [
 		azure_export.as_text("feature_id"),
 		azure_export.column("feature_type"),
@@ -379,8 +379,10 @@ def natural_barriers_export_sql(output_schema, species, lifecycles):
 
 
 def streams_export_sql(output_schema, species, lifecycles):
-	"""SQL for the streams_<species> GeoPackage export."""
-	columns = [azure_export.as_text("id")]
+	"""SQL for the streams_<species> spatial export."""
+	# Exported as stream_id: GDAL's LIBKML driver leaves a column named `id` out of the KMZ
+	# attribute table (see Formats in docs/model_exports.md).
+	columns = [azure_export.as_text("id", "stream_id")]
 	columns += [azure_export.column(f) for f in EXPORT_STREAM_FIELDS + EXPORT_STREAM_HABITAT_FIELDS]
 	columns += [azure_export.column(f) for f in EXPORT_STREAM_COUNT_FIELDS]
 	columns += [azure_export.pipe_list(f) for f in EXPORT_STREAM_ID_FIELDS]
@@ -415,7 +417,7 @@ def create_barrier_views(conn, cursor, plan):
 			output_schema,
 			f"natural_barriers_{species}",
 			natural_barriers_export_sql(output_schema, species, lifecycles),
-			"geopackage",
+			"spatial",
 		)
 	conn.commit()
 	logger.info(
@@ -429,7 +431,7 @@ def create_barrier_views(conn, cursor, plan):
 			output_schema,
 			f"streams_{species}",
 			streams_export_sql(output_schema, species, lifecycles),
-			"geopackage",
+			"spatial",
 		)
 	conn.commit()
 	logger.info("streams_<species>: done.")

@@ -24,6 +24,7 @@ import postprocess_views as pv  # noqa: E402
 class FakeCursor:
 	def __init__(self):
 		self.executed = []
+		self.description = None  # read by azure_export.add_export for spatial exports
 
 	def execute(self, sql, params=None):
 		self.executed.append((" ".join(sql.split()), params))
